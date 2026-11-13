@@ -1,184 +1,237 @@
 % Content for the ASR appendix; included by report.tex.
-All measurements use an NVIDIA GeForce RTX 2080 Ti (sm\_75). The evaluation
-job ran on node landonia03; the Try-this job ran on damnii08 and uses its own
-baseline. Kernel times are for one call, averaged over 20 repeats after three
-warm-ups. These are timing-batch means, without independent repeat confidence
-intervals. Evaluation results describe the earlier tile-16, four-warp kernels.
+All measurements here were made on an NVIDIA GeForce RTX 2080 Ti (sm\_75). The
+evaluation job ran on node landonia03, and the Try-this job ran on damnii08
+with its own baseline. Kernel times are for one call, averaged over 20 repeats
+after three warm-ups. Each is the mean of a single timing batch, so there are no
+confidence intervals from independent repeats. The evaluation results are for
+the earlier tile-16, four-warp kernels.
 
-MB and GB use decimal units; KiB, MiB and GiB use powers of two. Float32 uses
-4 bytes, and a multiply-add counts as two FLOPs. Arithmetic below is derived
-from shapes and logged measurements, rather than additional measurements.
-Effective bandwidth uses the test's useful-byte numerator, not physical DRAM
-traffic. The nominal peak is approximately 616\,GB/s. Rounded times and rates
-need not reproduce one another exactly.
-Evaluation evidence is in
+MB and GB are decimal units, while KiB, MiB and GiB are powers of two. A float32
+is 4 bytes, and we count a multiply-add as two FLOPs. The arithmetic below is
+worked out from the shapes and the logged measurements, not from new runs. Effective bandwidth uses the useful bytes counted by the test, not
+the real DRAM traffic. The nominal peak is about 616\,GB/s. Times and rates are
+rounded, so recomputing one from the other may not match exactly.
+The evaluation logs are in
 \texttt{results/asr/NVIDIA\_GeForce\_RTX\_2080\_Ti/}\allowbreak
-\texttt{eval-3713458/}; experiment evidence is in the sibling directory
+\texttt{eval-3713458/}, and the experiment logs are in the directory next to it,
 \texttt{trythis-3713610/}.
 
-\subsection{Guide questions}
+\subsection{Selected guide questions (one per task)}
+\label{app:selected}
+These are our four required answers, one from each guide. Section~\ref{sec:asr} summarises them.
 
-\paragraph{Task 1, Q1.}
-The encoder rotates 32 of 64 elements in each of 20 query and 20 key heads,
-for 1500 positions. It reads and writes
-$1500(20+20)32=1{,}920{,}000$ elements, or
-$1{,}920{,}000\times4\times2=15{,}360{,}000$ bytes (15.36\,MB).
-The measured 0.031\,ms and 490.8\,GB/s correspond to
-$100(490.8/616)=79.68\%$ of nominal peak, using the printed rate.
-The unrotated dimensions are untouched. There are 960{,}000 pairs, requesting
-3.84\,MB of frequency loads from a reusable 64-byte array; these requests are
-excluded from the bandwidth numerator.
+\paragraph{Task 1, Q1: RoPE memory traffic and bandwidth.}
+RoPE rotates query and key pairs in place, using a position-dependent angle.
+Each thread reads two values and a 4-byte frequency, computes sine and cosine,
+and writes the rotated pair. In the encoder, only 32 of each head's 64 elements
+(16 pairs) are rotated; the other 32 are untouched. Across 1500 positions and
+20 query plus 20 key heads, this gives $1500(20+20)32=1{,}920{,}000$ elements.
+Reading and writing each 4-byte float requires
+$1{,}920{,}000\times4\times2=15{,}360{,}000$ bytes: 15.36\,MB: 7.68\,MB read and 7.68\,MB written.
 
-\paragraph{Task 1, Q2.}
-Sine and cosine tables require $2\times1500\times16\times4=192{,}000$ bytes.
-Replacing a 4-byte frequency request per pair with 8 bytes of table entries
-adds $960{,}000(8-4)=3.84$\,MB of requested reads per call: total requests
-increase from 19.20 to 23.04\,MB including q/k. With perfect reuse over 40
-heads, the unique table data are only 0.192\,MB, with another 0.192\,MB written
-once during construction. This removes 960{,}000 \texttt{sincosf} evaluations;
-construction could amortise over 32 encoder layers. Bytes alone cannot predict
-latency because caching and trigonometric cost matter. No table experiment was
-measured. Fast maths instead failed the encoder with error $1.94\times10^{-4}$.
+The test reports 0.031\,ms and 490.8\,GB/s, or
+$100(490.8/616)=79.68\%$ of the nominal 616\,GB/s peak. Roughly 80\% suggests
+that moving data is the main limit. This effective rate counts q/k traffic
+only: the 960{,}000 pairs also request 3.84\,MB of frequencies, but repeatedly
+read the same 64-byte array. Neither count measures actual DRAM traffic,
+because caches can serve repeated requests.
 
-\paragraph{Task 1, Q3.}
-Query and key rotations are independent. Fusing them preserves traffic and
-saves $2\times396-396=396$ launches per transcription. An unmeasured extra
-launch cost of $L$ microseconds would imply $396L/1000$\,ms saved. The tiny
-0.004 to 0.005\,ms tests include execution and dispatch effects, so cannot
-identify $L$. A combined grid may also improve small-call utilisation; the
-observed RoPE profile gain does not isolate this fusion effect.
+\paragraph{Task 2, Q3: two input reads rather than three.}
+Softmax computes $y_i=\exp(x_i-m)/\sum_j\exp(x_j-m)$, where subtracting the
+row maximum $m$ prevents overflow. Each input element is read twice in our version, versus three times in the
+textbook version. The textbook version reads the input once
+for the maximum, again for the exponential sum, and a third time to write the
+probabilities. Our version combines the first two passes: each thread keeps a
+running maximum and sum, rescaling the sum by
+$\exp(\text{old max}-\text{new max})$ when the maximum increases. The block
+finds the maximum across threads, rescales their sums to it and adds them.
+A second input read is still needed to write the output, since the final
+maximum and sum are known only after the whole row has been read; the row is
+not retained on chip.
 
-\paragraph{Task 2, Q1.}
-For 256 inputs all equal to $-1$, eight warp maxima are $-1$. In the second
-reduction, the other 24 lanes must supply $-\infty$: supplying zero gives
-$\max(-1,0)=0$ instead of $-1$. An entirely negative row exposes this wrong
-identity, whereas merely containing some negative values need not.
+For $N$ float32 elements, input reads fall from $12N$ to $8N$ bytes. Including
+one $4N$-byte output write, total requests fall from $16N$ to $12N$.
+At $N=59{,}264$, this saves $948{,}224-711{,}168=237{,}056$ bytes, one row
+read. Yet the measured time is 0.121\,ms at 3.9\,GB/s: one block handles the
+single row, using just one of 68 SMs (GPU processing units), or
+$1/68=1.47\%$, and each thread merges its values sequentially. We did not time
+a textbook kernel, so fewer requests do not establish a measured speed-up.
 
-\paragraph{Task 2, Q2.}
-$\exp(100)\simeq2.6881\times10^{43}$ exceeds float32's largest finite value,
+\paragraph{Task 3, Q1: naive versus tiled input loads.}
+For $y=xW^{\top}$, $x$ is $M\times K$, $W$ is $N\times K$ and $y$ is
+$M\times N$. Each output is a length-$K$ dot product. The naive kernel gives
+one output to each thread, with no sharing between threads: $2K$ input loads
+per output, or $2MNK=2^{31}$ floats at $M=N=K=1024$. That is $2^{33}$ bytes
+(8\,GiB).
+
+With tile 16, a $16\times16=256$-thread block computes a $16\times16$ output
+tile. Each step along $K$ loads two $16\times16$ tiles into shared memory
+(fast storage shared by the block), one element of each per thread. Each
+thread reads 16 values from each tile, reusing each loaded value across 16
+threads. There are $(1024/16)^2=64^2=4096$ output blocks, each taking
+$1024/16=64$ steps and loading $2\times16^2=512$ floats per step. The total is
+$4096\times64\times2\times16^2=2^{27}$ floats (512\,MiB): $16\times$ fewer
+input requests. Both kernels also write $1024^2\times4=4{,}194{,}304$ output
+bytes. As requested by the question, these counts ignore caches: the unique
+inputs are only 4\,MiB each, and neighbouring naive threads request the same
+rows, so actual DRAM traffic could be much lower. We did not measure it.
+
+\paragraph{Task 4, Q1: full score matrix versus shared tiles.}
+Attention compares queries with keys, applies softmax to the scores and uses
+those weights to average the value vectors. Storing every score for one
+encoder layer would require $20\times1500^2\times4=180{,}000{,}000$ bytes
+(180\,MB or 171.66\,MiB). Our kernel instead processes 32 keys and values at a
+time, keeping scores in registers and updating a running maximum, sum and
+output. Each warp (32 threads) handles one query. A block shares a key tile of
+$32(D+1)$ floats, including padding to avoid memory-bank conflicts, a value
+tile of $32D$ floats and $W$ queries of $D$ floats, where $W$ is the number of warps per block. Its shared-memory use is
+therefore $4[32(D+1)+32D+WD]$ bytes:
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Queries per block & $D=64$ & $D=128$ \\
+\midrule
+4 (earlier kernel) & 17{,}536 B (17.125 KiB) & 34{,}944 B (34.125 KiB) \\
+16 (submitted kernel) & 20{,}608 B (20.125 KiB) & 41{,}088 B (40.125 KiB) \\
+\bottomrule
+\end{tabular}
+\end{center}
+For four warps at $D=64$, the 17{,}536 bytes comprise 8320 for keys, 8192 for
+values and 1024 for queries. These storage requirements are calculated from the shapes, rather than
+measured. The 180\,MB is global memory for a whole layer; the smaller
+figures are shared memory per block. Inputs q/k/v, output and registers are
+still needed. Avoiding the score matrix does not guarantee speed: the earlier
+kernel took 18.876\,ms per encoder attention call; its 396 attention calls
+totalled 572.0\,ms in the profiled run, versus 352.3\,ms for PyTorch. The
+submitted version took 8.431\,ms per encoder call and 280.6\,ms across the
+396 profiled calls, on another node of the same GPU type (Table~\ref{tab:asr-versions}).
+Fewer key reloads are a plausible explanation (Task~4, Q4), but their effect
+was not isolated.
+
+\subsection{Other guide questions}
+We also answered the remaining questions; these are extra to the four required answers.
+
+\paragraph{Task 1, Q2 (sine and cosine table).}
+A table would need $2\times1500\times16\times4=192{,}000$ bytes. Each pair would
+read 8 bytes of table instead of a 4-byte frequency, adding
+$960{,}000(8-4)=3.84$\,MB of requested reads per call (total requests, including
+q/k, go from 19.20 to 23.04\,MB). With perfect reuse across the 40 heads, only
+0.192\,MB of table data would be unique, plus 0.192\,MB written once to build it.
+In return, 960{,}000 \texttt{sincosf} calls disappear, and the build could be
+shared over 32 encoder layers. Bytes alone cannot predict latency, since caching
+and trigonometric cost also matter; we did not time a table version. Fast maths,
+which we tried, failed the encoder test with error $1.94\times10^{-4}$.
+
+\paragraph{Task 1, Q3 (one launch for q and k).}
+The rotations are independent, so one launch moves the same data but saves
+$2\times396-396=396$ launches per transcription: $396L/1000$\,ms for an extra
+launch cost of $L$ microseconds, which we did not measure. The tiny tests
+(0.004 to 0.005\,ms) include both execution and dispatch, so $L$ cannot be
+derived from them. A combined grid may also keep the GPU busier on small calls,
+but our profile cannot separate that from the rest of the RoPE gain.
+
+\paragraph{Task 2, Q1 (missing warps loading 0).}
+With 256 inputs all equal to $-1$, the eight warp maxima are all $-1$. In the
+second reduction step the other 24 lanes must contribute $-\infty$; if they
+contributed zero, the result would be $\max(-1,0)=0$, not $-1$. An all-negative
+row exposes the bug; a row with only some negative values might not.
+
+\paragraph{Task 2, Q2 (\texttt{expf(100.0f)} and the row maximum).}
+$\exp(100)\simeq2.6881\times10^{43}$ exceeds the largest finite float32,
 $(2-2^{-23})2^{127}\simeq3.4028\times10^{38}$, so \texttt{expf(100.0f)}
-overflows to positive infinity. Subtracting a finite row maximum $m$ ensures
-$x_i-m\leq0$ and at least one exponential equals 1. For 513 columns, the sum
-is in $[1,513]$ mathematically. The factor $\exp(-m)$ cancels in the softmax
-ratio, preserving the exact mathematical result. Tiny terms can still
-underflow and rounding changes bits. All four large-input rows pass with
-maximum error $2.67\times10^{-8}$; this does not cover infinity or NaN inputs.
+overflows to positive infinity. Subtracting the finite row maximum $m$ gives
+$x_i-m\leq0$ with at least one exponential equal to 1, so for 513 columns the sum
+lies in $[1,513]$. The factor $\exp(-m)$ cancels in the softmax ratio, so the
+mathematical result is exactly the same; very small terms can still underflow,
+and rounding changes some bits. All four large-input rows pass (maximum error
+$2.67\times10^{-8}$); we did not test infinity or NaN inputs.
 
-\paragraph{Task 2, Q3.}
-Online MaxSum summaries allow two reads of x, then one output write; textbook
-max/sum/output softmax reads x three times. For $N$ elements, x reads fall
-from $12N$ to $8N$ bytes, and total x/y requests from $16N$ to $12N$ bytes.
-At $N=59{,}264$, this saves $948{,}224-711{,}168=237{,}056$ bytes.
-Nevertheless, the vocabulary case takes 0.121\,ms at 3.9\,GB/s: its one block
-can occupy only one of 68 SMs ($1/68=1.47\%$), and thread-local merges remain
-serial. No direct textbook-kernel timing was measured.
+\paragraph{Task 2, Q4 (LayerNorm without the final barrier).}
+Consecutive \texttt{block\_reduce\_sum} calls reuse the static shared array
+\texttt{partial}. A fast warp can finish reading the x sums and write its
+variance sum into its slot before a slower warp has read the old value for the
+first reduction. The final barrier makes all shared reads finish before the next
+call writes. Without it all 11 normal cases still pass, but racecheck reports
+one hazard (one error), so passing numerical tests does not show the code is
+safe.
 
-\paragraph{Task 2, Q4.}
-Successive \texttt{block\_reduce\_sum} calls reuse static shared
-\texttt{partial}. A fast warp can finish reading x sums and overwrite its
-entry with a variance sum before a slower warp reads it for the first
-reduction. The final barrier ensures that all shared reads finish before the
-next call writes. Removing it passes all 11 ordinary cases but racecheck
-reports one hazard (one error), so numerical tests alone do not establish safety.
+\paragraph{Task 3, Q2 (gap to cuBLAS).}
+We reach 1237 against 4625\,GFLOP/s for cuBLAS on the decoder query projection
+($3.74\times$) and 1868 against 13169\,GFLOP/s on the encoder one
+($7.05\times$). Each of our threads computes one output, giving a single chain of
+dependent additions and two barriers per 16-wide K tile. Register tiles (several
+outputs per thread) would allow operand reuse and independent arithmetic, and
+double buffering and vectorised loads could also help; we did not measure their
+individual gains or profile the actual cuBLAS kernel. The test calls
+\texttt{cublasSgemm} with \texttt{CUBLAS\_PEDANTIC\_MATH} and Turing has no TF32,
+so tensor cores do not explain this plain FP32 gap. The timed cuBLAS and naive
+calls exclude bias/GELU, so the bias-free query projections are the fairest
+comparison.
 
-\paragraph{Task 3, Q1.}
-At $M=N=K=1024$, naive input requests are $2MNK=2^{31}$ floats, or 8\,GiB.
-With tile 16 there are $64^2=4096$ output blocks and 64 K tiles per block:
-$4096\times64\times2\times16^2=2^{27}$ floats, or 512\,MiB.
-Tiling reduces input requests by $16\times$, ignoring caches. Both kernels
-also write $1024^2\times4=4{,}194{,}304$ output bytes.
+\paragraph{Task 3, Q3 (bytes saved by fusing GELU).}
+Encoder fc1 produces $1500\times5120=7{,}680{,}000$ values. A separate GELU kernel
+would read and write each float: $2\times7{,}680{,}000\times4=61.44$\,MB. Fused,
+the value stays in a register until stored, saving this traffic and one launch
+per layer, or $32\times61{,}440{,}000=1.96608$\,GB and 32 launches over 32 layers.
+These are requested bytes; we did not time an unfused GELU.
 
-\paragraph{Task 3, Q2.}
-Decoder query projection reaches 1237 versus cuBLAS's 4625\,GFLOP/s
-($3.74\times$); encoder query projection reaches 1868 versus 13169\,GFLOP/s
-($7.05\times$). Our one-output-per-thread kernel has one dependent accumulator
-chain and two barriers per 16-wide K tile. Register tiles can reuse operands
-and expose independent arithmetic; double buffering and vectorised loads are
-further plausible improvements. Their individual contributions and the actual
-cuBLAS kernel were not profiled. The test uses \texttt{cublasSgemm} with
-\texttt{CUBLAS\_PEDANTIC\_MATH}; Turing has no TF32, so tensor cores do not
-explain this plain-FP32 comparison. Timed cuBLAS and naive calls omit any
-bias/GELU epilogue, so the bias-free query projections are cleaner comparisons.
+\paragraph{Task 3, Q4 (every thread reaches both barriers).}
+The first barrier ensures the tile is fully written before anyone reads it; the
+second stops the next tile overwriting data others are still reading. For $M=1$
+and tile 16, only 16 of 256 output positions are valid, but threads with
+$\mathrm{ty}=1,\ldots,15$ still load rows of W that valid outputs need, so they
+must load (zero-filling where needed) and reach both barriers. Exiting early
+leaves data unloaded, and skipping a barrier can break synchronisation. With
+barrier 2 removed, all seven large cases failed, and the small cases that passed
+still gave four racecheck hazards (two errors, two warnings).
 
-\paragraph{Task 3, Q3.}
-Encoder fc1 produces $1500\times5120=7{,}680{,}000$ values. A separate GELU
-reads and writes each float, costing $2\times7{,}680{,}000\times4=61.44$\,MB.
-Fusion retains the result in a register until its final store, saving this
-traffic and one launch per layer: over 32 layers,
-$32\times61{,}440{,}000=1.96608$\,GB and 32 launches. These are requested-byte
-savings, with no measured unfused-GELU latency comparison.
+\paragraph{Task 4, Q2 (same number of tile iterations).}
+Each key-tile iteration contains two block barriers, so every warp must run the
+same number. With four query warps and equal query and key lengths, the aligned
+groups 28 to 31 and 32 to 35 need one and two tiles. Cached attention can go
+wrong: at $S_k=37,S_q=5$ the shift is 32, so in the last block the active query 4
+sees key 36 and needs two tiles while the three inactive warps see no keys. If
+each warp stopped on its own, some would miss barriers. Instead we use the shared
+\texttt{block\_last\_key}, mask scores and skip stores for inactive queries.
 
-\paragraph{Task 3, Q4.}
-The first barrier orders tile writes before reads; the second prevents the
-next tile from overwriting data still being read. For $M=1$ and tile 16,
-only 16 of 256 output positions are valid, but threads with
-$\mathrm{ty}=1,\ldots,15$ still load W rows needed by valid outputs.
-They must load, zero-fill where needed, and participate in both barriers.
-Early exit removes producers; inconsistent barrier participation can invalidate
-synchronisation. Removing barrier 2 fails all seven large cases; even the
-passing small cases produce four racecheck hazards (two errors, two warnings).
+\paragraph{Task 4, Q3 (\texttt{corr} and $m_{\rm new}=-\infty$).}
+If the maximum is unchanged and finite, $\mathrm{corr}=\exp(m-m_{\rm new})=1$.
+When the first visible tile replaces $-\infty$ with a finite maximum, corr is
+zero, discarding the empty summary. $m_{\rm new}$ is $-\infty$ when the old state
+and the current tile are both fully masked; $-\infty-(-\infty)$ would be NaN, so
+we skip the update and keep $p=l=\mathrm{acc}=0$. A masked tile after finite
+scores keeps the finite maximum, so corr is 1. This assumes the unmasked dot
+products are finite.
 
-\paragraph{Task 4, Q1.}
-A full encoder score matrix uses $20\times1500^2\times4=180{,}000{,}000$
-bytes (180\,MB or 171.66\,MiB). With four query warps and $D=64$, shared
-storage per block is
-$4[32(64+1)+32(64)+4(64)]=17{,}536$ bytes (17.125\,KiB): 8320 bytes of keys,
-8192 of values and 1024 of queries. At $D=128$ this becomes 34{,}944 bytes
-(34.125\,KiB). Whole-layer global storage and per-block shared storage are
-different footprints; q/k/v/output and register state remain necessary.
-Avoiding scores alone does not guarantee faster execution: encoder attention
-measures 18.876\,ms, and profiled attention totals 572.0\,ms versus PyTorch's
-352.3\,ms over a transcription.
+\paragraph{Task 4, Q4 (key reloads and the limit on warps).}
+With four query warps, each key is loaded $\lceil1500/4\rceil=375$ times per head:
+K requests total $375\times1500\times64\times4=144$\,MB per head, and K and V over
+20 heads $2\times144\times20=5.76$\,GB before caching. The 47 key tiles zero-fill
+four out-of-range rows. For 1, 2, 4, 8 and 16 warps the reloads are 1500, 750,
+375, 188 and 94, and the measured times 127.589, 42.520, 16.672, 10.846 and
+10.267\,ms. More warps also mean more threads, query storage and register
+pressure. Shared storage is $4[32(D+1)+32D+WD]$ bytes, so $D=128,W=16$ needs
+41{,}088 bytes, allowing at most one block in 64\,KiB. Turing also limits an SM
+to 32 warps and 64 Ki 32-bit registers, and the 1024-thread block limit caps W at
+32.
 
-\paragraph{Task 4, Q2.}
-Every warp must execute the same number of key-tile iterations because each
-iteration has two block barriers. With equal query/key lengths, aligned
-four-query groups 28 to 31 and 32 to 35 need one and two tiles respectively.
-Cached attention can break this agreement: at sequence lengths
-$S_k=37,S_q=5$, the shift is 32; the final block's active query 4 sees key 36
-and needs two tiles, while three inactive warps see no keys. Per-warp
-termination would violate barrier participation. Use the shared
-\texttt{block\_last\_key}, mask scores and suppress inactive stores.
+\paragraph{Task 4, Q5 (fixed-size \texttt{acc}).}
+A local array needs a compile-time size, so \texttt{acc} has $128/32=4$ slots:
+two active entries per lane at $D=64$, four at $D=128$, 16 bytes per thread.
+With constant indices and unrolled loops the compiler can keep them in
+registers; with dynamic indexing they may go in local memory, and high register
+pressure can cause spills. The compiler can also specialise for runtime bounds.
+We did not inspect PTX/SASS or spill counters, so where the accumulators live is
+unverified.
 
-\paragraph{Task 4, Q3.}
-For an unchanged finite maximum,
-$\mathrm{corr}=\exp(m-m_{\rm new})=1$. When the first visible tile replaces
-$-\infty$ with a finite maximum, corr is zero, discarding the empty summary.
-If both old state and current tile are fully masked, subtracting
-$-\infty-(-\infty)$ would give NaN, so skip the update and retain
-$p=l=\mathrm{acc}=0$. A masked tile after finite scores keeps the finite
-maximum and corr 1. These statements assume finite unmasked dot products.
-
-\paragraph{Task 4, Q4.}
-With four query warps, each key is requested
-$\lceil1500/4\rceil=375$ times per head. K requests total
-$375\times1500\times64\times4=144$\,MB per head; K and V across 20 heads
-request $2\times144\times20=5.76$\,GB before caches. The 47 key tiles
-zero-fill four out-of-range rows. For 1, 2, 4, 8 and 16 warps, reload counts
-are 1500, 750, 375, 188 and 94; measured times are 127.589, 42.520, 16.672,
-10.846 and 10.267\,ms. More warps increase threads, query storage and register
-pressure. Shared storage is $4[32(D+1)+32D+WD]$ bytes; $D=128,W=16$ needs
-41{,}088 bytes, permitting at most one block in 64\,KiB. Turing also limits
-an SM to 32 warps and 64 Ki 32-bit registers; the 1024-thread block limit
-bounds W to 32.
-
-\paragraph{Task 4, Q5.}
-Fixed capacity $128/32=4$ accumulator slots supports two active entries per
-lane at $D=64$ or four at $D=128$. Four floats represent 16 bytes of logical
-storage per thread. Constant, unrolled indices can let the compiler scalarise
-these into registers; dynamic indexing may require addressable local memory,
-and register pressure may cause spills. Runtime bounds can also be specialised
-by the compiler. With no PTX/SASS inspection or spill counters, actual
-accumulator placement remains unverified.
-
-\subsection{Try this experiments}
-All rows compare against the same job's base for that case. Ratios are derived
-as rounded base ms divided by rounded variant ms; values above one are faster.
-Rates are the printed effective GB/s (Tasks 1 and 2) or GFLOP/s (Tasks 3 and 4).
-Failed cases have no valid timing. Variant names below abbreviate the logged
-names by omitting their task prefix; case shapes and all printed numbers are
-retained. Baseline small-case memcheck reports zero errors for all tasks, and
-racecheck zero hazards for Tasks 2 to 4, for this earlier snapshot.
+\subsection{Optional ``Try this'' experiments}
+Every row is compared with the same job's baseline for that case. Ratios are
+the rounded baseline ms divided by the rounded variant ms, so values above one
+mean faster. Rates are the printed effective GB/s (Tasks 1 and 2) or GFLOP/s
+(Tasks 3 and 4). Failed cases have no valid timing. The variant names are the
+logged names without their task prefix; the case shapes and all printed numbers
+are unchanged. For this earlier version, baseline small-case memcheck reports
+zero errors for all tasks, and racecheck zero hazards for Tasks 2 to 4.
 
 \paragraph{Task 1.}
 \begin{center}
@@ -198,9 +251,9 @@ fastmath (FAIL) & encoder 32/64 & not timed & not timed & n/a \\
 \bottomrule
 \end{tabular}
 \end{center}
-Thread count: 64 to 512 threads sustain about 493\,GB/s, whereas 32 and 1024 reach 402.1 and 463.1\,GB/s, consistent with resource/scheduling trade-offs, without occupancy counters to identify the cause.
-Fast maths: encoder error rises from $1.93\times10^{-7}$ to $1.94\times10^{-4}$ (52{,}076 of 3{,}840{,}000 values wrong); the other three cases pass, including decoder 0.004\,ms at 345.9 versus base 310.0\,GB/s, but failed correctness rules out adoption.
-Tiny RoPE is 0.003\,ms at every tested thread count, consistent with fixed overhead dominating.
+Thread count: from 64 to 512 threads the kernel stays at about 493\,GB/s, while 32 and 1024 threads give 402.1 and 463.1\,GB/s. This is probably a resource or scheduling trade-off, but we did not collect occupancy counters to check.
+Fast maths: the encoder error goes up from $1.93\times10^{-7}$ to $1.94\times10^{-4}$ (52{,}076 of 3{,}840{,}000 values wrong). The other three cases pass, and the decoder case is slightly faster (0.004\,ms at 345.9 against 310.0\,GB/s for the baseline), but because the encoder fails we did not use it.
+Tiny RoPE takes 0.003\,ms at every thread count we tried, which suggests fixed overhead dominates.
 
 \paragraph{Task 2.}
 \begin{center}
@@ -231,9 +284,9 @@ rmsnorm\_atomic & LayerNorm encoder & 0.040 & 380.4 GB/s & 1.00 \\
 \bottomrule
 \end{tabular}
 \end{center}
-Thread count: 1024 threads shorten the vocabulary block's serial loop (0.118 to 0.041\,ms), but slow many-row LayerNorm (0.040 to 0.076\,ms), so retain 256.
-Barrier removal: all 11 numerical cases pass, but racecheck finds one shared-memory hazard (one error, no warnings), so retain the barrier.
-Atomic RMSNorm: contending updates increase decoder time from 0.006 to 0.022\,ms and maximum error from $4.35\times10^{-7}$ to $1.02\times10^{-6}$, despite all ordinary cases passing, so retain shuffles.
+Thread count: with 1024 threads the single vocabulary block's serial loop is shorter (0.118 to 0.041\,ms), but LayerNorm over many rows gets slower (0.040 to 0.076\,ms), so we kept 256.
+Barrier removal: all 11 numerical cases pass, but racecheck finds one shared-memory hazard (one error, no warnings), so we kept the barrier.
+Atomic RMSNorm: the competing atomic updates make the decoder case slower (0.006 to 0.022\,ms) and raise the maximum error from $4.35\times10^{-7}$ to $1.02\times10^{-6}$, even though all normal cases pass, so we kept the shuffles.
 
 \paragraph{Task 3.}
 \begin{center}
@@ -266,11 +319,11 @@ w\_strided & lm\_head 1x59264x2048 & 2.886 & 84 GFLOP/s & 0.71 \\
 \bottomrule
 \end{tabular}
 \end{center}
-Tile size: tile 32 improves the encoder cases but wastes 31 of 32 output rows for $M=1$, while tile 8 improves that case, supporting shape-dependent selection without establishing every threshold.
-Padding: removing the extra W column slows query projection from 2.735 to 6.142\,ms, consistent with shared-bank conflicts, although no conflict counter was collected.
-Coalescing: strided W loads separate neighbouring addresses by K floats and slow every listed case.
-Barrier removal: all seven large cases fail with maximum errors 0.531 to 1.15 and no valid timings; the three passing small cases still produce four racecheck hazards (two errors, two warnings).
-For the last-token head, weights occupy $59264\times2048\times4=485{,}490{,}688$ bytes and useful work is 242{,}745{,}344 FLOPs, giving 0.5 FLOP/byte; the earlier evaluation's 1.989\,ms implies 244.09\,GB/s (39.63\% of peak), while cuBLAS's rounded 291\,GFLOP/s implies 0.83418\,ms and 582\,GB/s (94.48\%), rather than a separately printed time.
+Tile size: tile 32 helps the encoder cases but wastes 31 of 32 output rows when $M=1$, while tile 8 helps that case. This supports choosing the tile by shape, although it does not tell us the best threshold in every case.
+Padding: without the extra W column, query projection slows from 2.735 to 6.142\,ms. This fits with shared-memory bank conflicts, although we did not collect a bank-conflict counter.
+Coalescing: with strided W loads, neighbouring threads read addresses K floats apart, and every case gets slower.
+Barrier removal: all seven large cases fail with maximum errors of 0.531 to 1.15 and no valid timings, and the three small cases that pass still produce four racecheck hazards (two errors, two warnings).
+For the last-token head, the weights take $59264\times2048\times4=485{,}490{,}688$ bytes and the useful work is 242{,}745{,}344 FLOPs, so the kernel does only 0.5 FLOP per byte. The earlier evaluation's 1.989\,ms corresponds to 244.09\,GB/s (39.63\% of peak). For cuBLAS, the rounded 291\,GFLOP/s corresponds to 0.83418\,ms and 582\,GB/s (94.48\%); this time is worked out from the rate, not printed separately.
 
 \paragraph{Task 4.}
 \begin{center}
@@ -297,14 +350,39 @@ fastexp & decoder GQA 16/4 & 0.137 & 123 GFLOP/s & 0.73 \\
 \bottomrule
 \end{tabular}
 \end{center}
-Warp count: 16 warps reduce K/V reloads per head from 375 to 94 and improve encoder/decoder times by $1.62\times/2.44\times$; all eight cases pass at every count.
-Padding: unpadded keys map row $r$, column $d$ to bank $(64r+d)\bmod32=d\bmod32$, making different scoring lanes collide and slowing encoder attention to 59.360\,ms.
-Fast exponential: \texttt{\_\_expf} passes all eight cases but slows both listed cases, with the cause unisolated.
-Mixed backend: \texttt{./run.sh --cuda task1,task2,task3 --profile} passes with PyTorch attention at 222.5\,ms over 396 calls, summed operation intervals 3129.7\,ms, transcription $3027.1\pm5.2$\,ms over three runs, 232.9\,ms/token, 8.88\,GiB peak allocated memory and 13 tokens; no all-custom profile from this job exists for a paired end-to-end speedup.
-Operation intervals come from a separate instrumented generation and can include dispatch idle time; their sum is not the mean transcription time.
+Warp count: with 16 warps, K/V reloads per head drop from 375 to 94, and the encoder and decoder times improve by $1.62\times$ and $2.44\times$. All eight cases pass for every warp count.
+Padding: without padding, key row $r$, column $d$ falls in bank $(64r+d)\bmod32=d\bmod32$, so different lanes computing scores hit the same bank, and encoder attention slows to 59.360\,ms.
+Fast exponential: \texttt{\_\_expf} passes all eight cases but makes both listed cases slower; we did not find out why.
+Mixed backend: \texttt{./run.sh --cuda task1,task2,task3 --profile} passes with PyTorch attention. Attention takes 222.5\,ms over 396 calls, the operation intervals add up to 3129.7\,ms, and transcription takes $3027.1\pm5.2$\,ms over three runs (232.9\,ms/token, 8.88\,GiB peak allocated memory, 13 tokens). This job has no profile with all our own kernels, so we cannot give a paired end-to-end speed-up from it.
+The operation intervals come from a separate profiled run and can include idle time between launches, so their sum is not the mean transcription time.
+
+\subsection{Initial and submitted implementations}
+\label{app:asr-versions}
+Table~\ref{tab:asr-versions} retains the initial implementation as a reference for our optimisation experiments. The initial kernels use tile 16 and four-warp attention; the submitted kernels use shape-dependent tiles and 16-warp attention. Transcription time falls from $3441.8\pm9.3$ to $2799.5\pm8.5$\,ms, a $1.23\times$ speed-up. These runs used different nodes of the same GPU type, so node and run variation may contribute to the difference. The main-body table instead compares the submitted kernels with PyTorch on the same node.
+
+\begin{table}[t]
+\centering
+\small
+\caption{One transcription of the 3.5\,s test recording on an RTX 2080 Ti (13 output tokens, mean $\pm$ s.d.\ of 3 runs, without model loading). Operation rows are CUDA-event times (ms) from a separate profiled run; they can include idle time between launches, so they need not add up to the total. Initial kernels: GEMM tile size $= 16$, 4-warp attention; submitted kernels: adaptive GEMM tile size, 16-warp attention (different nodes of the same GPU type; the PyTorch column is from the initial kernels' node; on the submitted kernels' node PyTorch took $1181\pm5$\,ms).}
+\label{tab:asr-versions}
+\begin{tabular}{lrrr}
+\toprule
+ & PyTorch (cuBLAS) & Initial kernels & Submitted kernels \\
+\midrule
+Time per transcription (ms) & $1197\pm2$ & $3442\pm9$ & $2800\pm9$ \\
+Time per token (ms) & 92.1 & 264.8 & 215.3 \\
+Peak GPU memory (GiB) & 8.88 & 8.56 & 8.56 \\
+\midrule
+linear (2757 calls) & 663.6 & 2870.2 & 2517.9 \\
+attention (396) & 352.3 & 572.0 & 280.6 \\
+RoPE (396) & 489.2 & 137.8 & 141.5 \\
+RMSNorm + LayerNorm + softmax & 110.4 & 10.8 & 11.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Final kernels}
-The hand-in kernels select the GEMM tile by $M$ (32 for $M\ge32$, 8 for $M\le8$, else 16) through a templated device body shared by the original \texttt{linear\_tiled\_kernel} and two helper kernels, and use \texttt{ATTN\_WARPS}${}=16$. Job \texttt{final-3713646} (node landonia08): \texttt{make test} passes all 33 cases; memcheck and racecheck on the small GEMM and attention cases report 0 errors and 0 hazards; \texttt{./run.sh --profile} transcribes exactly at $2799.5\pm8.5$\,ms (215.3\,ms/token, 8.56\,GiB), against $1181.4\pm5.1$\,ms for PyTorch on the same node.
+In the hand-in kernels, the GEMM tile is chosen by $M$ (32 for $M\ge32$, 8 for $M\le8$, otherwise 16). This uses a templated device function shared by the original \texttt{linear\_tiled\_kernel} and two helper kernels. Attention uses \texttt{ATTN\_WARPS}${}=16$. In job \texttt{final-3713646} (node landonia08), \texttt{make test} passes all 33 cases, memcheck and racecheck on the small GEMM and attention cases report 0 errors and 0 hazards, and \texttt{./run.sh --profile} transcribes exactly in $2799.5\pm8.5$\,ms (215.3\,ms/token, 8.56\,GiB), against $1181.4\pm5.1$\,ms for PyTorch on the same node.
 
 \begin{center}\small
 \begin{tabular}{lrrr}
@@ -322,4 +400,4 @@ attention, text decoder (GQA 16/4, causal) & 0.136 & 0.029 & 4.69 \\
 \bottomrule
 \end{tabular}
 \end{center}
-These first and final columns come from different nodes of the same GPU type. A same-node recheck (job \texttt{check-3713672}, node damnii07) ran the final kernel and the fixed TILE 8 variant alternately, twice each: \texttt{lm\_head} took 1.573 and 1.803\,ms (final) against 1.529 and 1.531\,ms (TILE 8), and every case passed. The 2.004\,ms in the final job therefore reflects node and run variation in this memory-bound case rather than a failure of the $M\le8$ path. The same job transcribed all 350 practice and 125 dev queries with the PyTorch reference: the transcripts are identical to those from our kernels (100\% exact match), with median ASR latency 1.55 and 1.68\,s (PyTorch) against 4.80 and 5.06\,s (our first kernels).
+The first and final columns were measured on different nodes of the same GPU type. In a same-node recheck (job \texttt{check-3713672}, node damnii07) we ran the final kernel and the fixed TILE 8 version alternately, twice each. \texttt{lm\_head} took 1.573 and 1.803\,ms with the final kernel against 1.529 and 1.531\,ms with TILE 8, and every case passed. So the 2.004\,ms in the final job comes from node and run variation in this memory-bound case, not from the $M\le8$ path failing. The same job also transcribed all 350 practice and 125 dev queries with the PyTorch reference. The transcripts are identical to the ones from our kernels (100\% exact match), and the median ASR latency is 1.55 and 1.68\,s for PyTorch against 4.80 and 5.06\,s for our first kernels.
