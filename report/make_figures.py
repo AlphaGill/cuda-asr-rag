@@ -10,8 +10,8 @@ plt.rcParams.update({'font.family': 'serif', 'font.size': 8, 'axes.spines.top': 
 # Okabe-Ito colour-blind-safe palette
 C = {'old_only': '#000000', 'tailz_mix': '#0072B2', 'calibrated_mix': '#009E73', 'rrf_dual': '#E69F00',
      'naive_mix': '#D55E00', 'dual_full': '#56B4E9'}
-LABEL = {'old_only': 'enc_a only (baseline)', 'tailz_mix': 'tail-z mix (ours)', 'calibrated_mix': 'top-500 z mix',
-         'rrf_dual': 'RRF of partitions', 'naive_mix': 'raw-cosine mix',
+LABEL = {'old_only': 'enc_a only (baseline)', 'tailz_mix': 'tail-z (ours)', 'calibrated_mix': 'top-500 z',
+         'rrf_dual': 'RRF of halves', 'naive_mix': 'raw mix',
          'dual_full': 'two full indexes + RRF (2x memory)'}
 r = json.load(open('results/rag/migration/dev_final/aggregate.json'))
 def series(strategy, metric):
@@ -32,7 +32,7 @@ for ax, strategies, zoom in [(axes[0], ['naive_mix', 'rrf_dual', 'calibrated_mix
             hi = [base + x['metrics'][metric]['difference_vs_old_only']['ci95'][1] for x in g]
             ax.fill_between(f, lo, hi, color=C[s_], alpha=.15, lw=0, label='tail-z 95% CI (paired bootstrap)')
     ax.scatter([1.0], [new['metrics'][metric]['mean']], marker='*', s=45, color='#0072B2', zorder=4,
-               label='enc_b only (target)' if zoom else None)
+               label='enc_b only ($f$=1)' if zoom else None)
     ax.set_xticks([0, .1, .25, .5, .75, .9, 1]); ax.set_xticklabels(['0', '.1', '.25', '.5', '.75', '.9', '1'])
     ax.grid(axis='y', lw=.3, color='#cccccc')
     ax.set_xlabel('migration progress $f$')

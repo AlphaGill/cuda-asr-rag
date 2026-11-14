@@ -30,5 +30,7 @@ for split in ['practice', 'dev']:
                   'median_ratio_ours_over_pytorch': float(np.median(ms_o / ms_r)), 'differing': diffs}
     print(f"{split}: {len(ours)} queries, exact {exact}/{len(ours)} ({exact/len(ours):.1%}), WER {err/words:.2%}, "
           f"ASR median ours {np.median(ms_o):.0f} ms vs PyTorch {np.median(ms_r):.0f} ms (median ratio {np.median(ms_o/ms_r):.2f})")
-pathlib.Path('results/rag/analysis/asr_agreement/summary.json').write_text(json.dumps(out, indent=2))
+dest = pathlib.Path('results/rag/analysis/asr_agreement/summary.json')
+dest.parent.mkdir(parents=True, exist_ok=True)
+dest.write_text(json.dumps(out, indent=2))
 for d in out['dev']['differing'][:6]: print('  ours:', d['ours'], '\n  torch:', d['pytorch'])

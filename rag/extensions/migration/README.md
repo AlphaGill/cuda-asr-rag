@@ -2,28 +2,43 @@
 
 All code is in two files: `migration.py` (shared retrieval code plus one subcommand per task;
 `migration.py --help` lists them) and `test_migration.py` (unit tests). Run from the repository
-root with the `mls-rag` conda environment (`conda activate mls-rag`). No ASR, ELM or Slurm calls,
+root with a Python environment that has the RAG requirements plus matplotlib and scikit-learn
+(the top-level README sets one up). No ASR, ELM or Slurm calls,
 except that `answers` without `--no-elm` calls ELM.
 
-| Subcommand | Purpose | Earlier script name (in historical `results/` READMEs) |
-|---|---|---|
-| `run` | practice tuning or frozen dev evaluation, plus costs | `run_migration.py` (with `core.py`, `costs.py`) |
-| `plot` | quality-versus-f figures from `aggregate.json` | `plot_migration.py` |
-| `answers` | answer candidates for one strategy | `generate_strategy_answers.py` |
-| `summarise-answers` | judged answer means, bootstrap, generation cost | `summarise_answers.py` |
-| `analyse` | offline mechanism diagnostics | `analyse_mechanisms.py` |
-| `validate` | harness parity and uncensored relevant ranks | `validate_mechanisms.py` |
-| `plot-mechanisms` | report figures from the diagnostics | `plot_mechanisms.py` |
-| `demo` | video demo: raw versus tail-z merge for one query | `demo_migration.py` |
-| `fingerprint` | identify the supplied encoders | `fingerprint_encoders.py` |
+| Subcommand | Purpose |
+|---|---|
+| `run` | practice tuning or frozen dev evaluation, plus costs (also writes quick-look `plot` figures) |
+| `plot` | quick-look quality-versus-f figures from `aggregate.json` (not the report figures) |
+| `answers` | answer candidates for one strategy |
+| `summarise-answers` | judged answer means, bootstrap, generation cost |
+| `analyse` | offline mechanism diagnostics |
+| `validate` | harness parity and uncensored relevant ranks |
+| `demo` | video demonstration only: raw versus tail-z merge for one query |
+| `fingerprint` | identify the supplied encoders |
 
-The subcommands keep the earlier scripts' options and defaults, so their outputs are unchanged.
+The report figures come from `report/make_figures.py`. Strategy names in the code map to the
+report as follows:
+
+| Code name | Report name |
+|---|---|
+| `old_only` | enc_a only (baseline) |
+| `new_only` | enc_b only (f=1) |
+| `naive_mix` | raw mix |
+| `calibrated_mix` | top-N z (top-500 z) |
+| `tailz_mix` | tail-z |
+| `rrf_dual` | RRF of halves |
+| `dual_full` | two full indexes + RRF |
+
+Some historical evidence READMEs under `results/` name the earlier per-task scripts
+(`run_migration.py`, `generate_strategy_answers.py`, `analyse_mechanisms.py` and so on); each is now
+the matching subcommand above, with the same options and defaults.
 The enc_b model is downloaded from Hugging Face on first use into the ignored `rag/models/enc_b/`.
 Retrieval and query encoding use CPU. Optional MPS applies only to corpus throughput.
 
 ```sh
 PYTHONPATH="$PWD/rag:$PWD" python -m unittest rag.extensions.migration.test_migration -v
-python rag/extensions/migration/migration.py run --split practice --smoke --out collab/scratch/002/smoke-new
+python rag/extensions/migration/migration.py run --split practice --smoke --out scratch/smoke/run
 python rag/extensions/migration/migration.py run --split practice --transcripts <practice.jsonl> --out results/rag/migration/practice-plain
 python rag/extensions/migration/migration.py run --split dev --transcripts <dev.jsonl> --tuning results/rag/migration/practice-plain/tuning.json --out results/rag/migration/dev-plain
 python rag/extensions/migration/migration.py plot results/rag/migration/dev-plain/aggregate.json
@@ -56,7 +71,8 @@ and MPS if available. Throughput uses one timed pass per configuration after war
 are explicitly labelled linear projections, excluding loading and I/O. Costs depend on text
 length and cache state; use repeated independent real runs for stable system-cost conclusions.
 
-Dark figures show seed ranges and use a colour-blind-safe palette at 3.25 inch width. No smoke metric
+Quick-look `plot` figures use a dark theme, show seed ranges and use a colour-blind-safe palette at
+3.25 inch width; they are not used in the report. No smoke metric
 is evidence of retrieval performance. Real practice is for tuning; reserve dev for final quality claims.
 
 ## Answer candidates from cached transcripts
@@ -94,7 +110,7 @@ encoding includes any first-call warmup; model loading is excluded from these ti
 input SHA256 hashes.
 
 Smoke tuning is accepted only for `--no-elm --split practice` output under
-`collab/scratch/003/`. Those outputs are explicitly labelled `SMOKE - not for reporting`.
+`scratch/smoke/`. Those outputs are explicitly labelled `SMOKE - not for reporting`.
 Dev and all real generation reject smoke tuning. Corpus embedding hashes must match tuning.
 
 ## Migration order and offline mechanism diagnostics
@@ -113,13 +129,10 @@ matvecs matching the original harness:
 
 ```sh
 python rag/extensions/migration/migration.py analyse --bge-prefix
-python rag/extensions/migration/migration.py plot-mechanisms
 ```
 
 It refuses existing task output directories. Outputs default to `results/rag/analysis/` (`--out`
 chooses another parent; `validate --base` reads it), with
 input/source hashes, query-level metrics and paired query-bootstrap differences. The sensitivity
 sweep is labelled as dev sensitivity, and does not replace the practice-selected tail fraction.
-Print figures use white backgrounds and 8 pt serif
-text at 2.6 inch width. Intervals in `mech_scores.pdf` show pooled 5th-95th percentiles around
-medians; order-robustness shading shows migration-seed ranges, not confidence intervals.
+Figure 2 of the report is drawn from these outputs by `report/make_figures.py`.

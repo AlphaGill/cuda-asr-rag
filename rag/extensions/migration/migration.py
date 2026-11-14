@@ -10,9 +10,8 @@ Commands (``<command> --help`` lists each one's options):
     summarise-answers  judged dev answers: means, paired bootstrap, generation cost
     analyse            offline mechanism diagnostics on dev (CPU only, frozen practice tuning)
     validate           harness parity check and uncensored relevant ranks
-    plot               quality-versus-f figures from a run's aggregate.json
-    plot-mechanisms    report figures from the logged mechanism diagnostics
-    demo               video demo: raw cosine merge versus tail-z merge for one query
+    plot               quality-versus-f figures from a run's aggregate.json (also written by ``run``)
+    demo               video demo only: raw cosine merge versus tail-z merge for one query
     fingerprint        identify the supplied encoders by cosine agreement on 40 records
 
 No command imports ASR. Only ``answers`` without ``--no-elm`` contacts ELM.
@@ -65,6 +64,7 @@ STRATEGIES = ('old_only', 'new_only', 'naive_mix', 'calibrated_mix', 'tailz_mix'
 PREFIX = 'Represent this sentence for searching relevant passages: '
 SEEDS = (11, 29, 47)
 ANALYSIS = REPO/'results/rag/analysis'
+SMOKE = REPO/'scratch/smoke'  # smoke outputs are labelled 'not for reporting' and kept out of results/
 FROZEN_TUNING = REPO/'results/rag/migration/practice_final/tuning.json'
 DEV_TRANSCRIPTS = REPO/'results/rag/transcripts/dev_asr-all.jsonl'
 
@@ -431,8 +431,8 @@ def cmd_run(argv):
     args = ap.parse_args(argv)
     if args.threads < 1:
         ap.error('--threads must be positive')
-    if args.smoke and (args.split != 'practice' or not args.out.resolve().is_relative_to(REPO/'collab/scratch/002')):
-        ap.error('Smoke must use practice and an output below collab/scratch/002/')
+    if args.smoke and (args.split != 'practice' or not args.out.resolve().is_relative_to(SMOKE)):
+        ap.error('Smoke must use practice and an output below scratch/smoke/')
     if not args.smoke and args.transcripts is None:
         ap.error('--transcripts is required outside smoke')
     if args.split == 'dev' and args.tuning is None:
@@ -697,8 +697,8 @@ def cmd_answers(argv):
     if tuning['split'] != 'practice':
         ap.error('--tuning must come from practice')
     if tuning['smoke'] and not (args.no_elm and args.split == 'practice'
-                               and args.output.resolve().is_relative_to(REPO/'collab/scratch/003')):
-        ap.error('Smoke tuning is only allowed with --no-elm on practice under collab/scratch/003')
+                               and args.output.resolve().is_relative_to(SMOKE)):
+        ap.error('Smoke tuning is only allowed with --no-elm on practice under scratch/smoke/')
     torch.set_num_threads(args.threads)
     torch.set_num_interop_threads(args.threads)
     data = CourseData(ROOT/'data/rag_corpus')
@@ -1026,67 +1026,6 @@ def cmd_validate(argv):
     print('Exact relevant-rank rows:',len(records),flush=True)
 
 
-# Command: plot-mechanisms (print-ready figures from logged evidence, no recomputation).
-
-def cmd_plot_mechanisms(argv):
-    """Print-ready figures from the logged mechanism diagnostics (no recomputation)."""
-    ap = argparse.ArgumentParser(prog='migration.py plot-mechanisms', description=cmd_plot_mechanisms.__doc__)
-    ap.add_argument('--base', type=Path, default=ANALYSIS, help='Analysis directory; QA PNGs are written here')
-    ap.add_argument('--figures', type=Path, default=REPO/'report/latex_template/figures', help='Report PDF figures')
-    args = ap.parse_args(argv)
-    base, out = args.base, args.figures
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    colors = ['#0072B2','#D55E00','#009E73','#CC79A7','#E69F00','#000000']
-    plt.rcParams.update({'font.family':'serif','font.size':8,'axes.labelsize':8,'legend.fontsize':7,
-                         'xtick.labelsize':7,'ytick.labelsize':7,'figure.facecolor':'white',
-                         'axes.facecolor':'white','savefig.facecolor':'white','pdf.fonttype':42,
-                         'axes.spines.top':False,'axes.spines.right':False})
-
-    def save(fig,name):
-        fig.tight_layout(pad=.5)
-        fig.savefig(out/f'{name}.pdf')
-        # PNG is QA evidence, kept under analysis, not an additional report figure.
-        fig.savefig(base/f'{name}.png',dpi=180)
-        plt.close(fig)
-
-    out.mkdir(parents=True,exist_ok=True)
-    d = json.loads((base/'score_scale/distributions.json').read_text())
-    fig,ax = plt.subplots(figsize=(2.6,2.1))
-    groups = ['all_docs','top_100','top_10','top_1','relevant']
-    for j,enc in enumerate(('enc_a','enc_b')):
-        x=np.arange(5)+(.12 if j else -.12)
-        center=np.array([d[enc][g]['q50'] for g in groups])
-        lo=np.array([d[enc][g]['q5'] for g in groups]); hi=np.array([d[enc][g]['q95'] for g in groups])
-        ax.errorbar(x,center,yerr=[center-lo,hi-center],fmt='o' if j==0 else 's',ms=3,lw=1,color=colors[j],label=enc.replace('_',' '))
-    ax.set_xticks(range(5),['All','Top\n100','Top\n10','Top\n1','Rel.'])
-    ax.set_ylabel('Query-document cosine'); ax.set_ylim(0,1)
-    ax.legend(frameon=False,loc='lower center',bbox_to_anchor=(.5,1.0),ncol=2); ax.grid(axis='y',alpha=.15)
-    save(fig,'mech_scores')
-    rows=json.loads((base/'order/aggregate.json').read_text())
-    fig,axs=plt.subplots(2,1,figsize=(2.6,3.7),sharex=True,sharey=True)
-    for ax,order in zip(axs,('length','cluster')):
-        for j,(strategy,label) in enumerate([('old_only','Old'),('new_only','New'),('naive_mix','Raw'),('calibrated_mix','Top-500 z'),('tailz_mix','Tail z'),('rrf_dual','RRF')]):
-            r=sorted([x for x in rows if x['order']==order and x['strategy']==strategy],key=lambda x:x['f'])
-            x=[v['f'] for v in r]; y=[v['metrics']['NDCG@10']['mean'] for v in r]
-            ax.plot(x,y,color=colors[j],label=label,ls=['--',':','-.','--','-',':'][j],lw=1.1,marker='o' if strategy=='tailz_mix' else None,ms=2)
-            ax.fill_between(x,[v['metrics']['NDCG@10']['seed_min'] for v in r],[v['metrics']['NDCG@10']['seed_max'] for v in r],color=colors[j],alpha=.10)
-        ax.set_title(order.capitalize(),fontsize=8); ax.set_ylabel('NDCG@10'); ax.grid(alpha=.15); ax.set_ylim(0,.6)
-    axs[0].legend(frameon=False,ncol=3,loc='upper center',bbox_to_anchor=(.5,1.52),columnspacing=.6,handlelength=1.3)
-    axs[-1].set_xlabel('Requested migrated fraction'); axs[-1].set_xticks([0,.25,.5,.75,1])
-    save(fig,'order_robustness')
-    rows=json.loads((base/'sensitivity/aggregate.json').read_text())
-    fig,ax=plt.subplots(figsize=(2.6,2.1))
-    for j,frac in enumerate((.005,.01,.02,.05,.1)):
-        r=sorted([x for x in rows if x['tail_frac']==frac],key=lambda x:x['f'])
-        ax.plot([v['f'] for v in r],[v['metrics']['NDCG@10']['mean'] for v in r],label=f'{frac:g}'+(' (frozen)' if frac==.05 else ''),
-                color=colors[j],ls=['--',':','-.','-','--'][j],lw=1.3 if frac==.05 else .8,marker='o' if frac==.05 else None,ms=2)
-    ax.set_xlabel('Migrated fraction'); ax.set_ylabel('NDCG@10'); ax.set_ylim(.35,.52); ax.grid(alpha=.15)
-    ax.legend(frameon=False,ncol=2,columnspacing=.6,handlelength=1.4,loc='lower center',bbox_to_anchor=(.5,1.0))
-    save(fig,'tailfrac_sensitivity')
-
-
 # Command: demo (one query, a 90%-migrated index, raw-cosine merge vs tail-z merge).
 
 def cmd_demo(argv):
@@ -1164,7 +1103,7 @@ def cmd_fingerprint(argv):
 
 COMMANDS = {'run': cmd_run, 'answers': cmd_answers, 'summarise-answers': cmd_summarise_answers,
             'analyse': cmd_analyse, 'validate': cmd_validate, 'plot': cmd_plot,
-            'plot-mechanisms': cmd_plot_mechanisms, 'demo': cmd_demo, 'fingerprint': cmd_fingerprint}
+            'demo': cmd_demo, 'fingerprint': cmd_fingerprint}
 
 
 def main(argv=None):
