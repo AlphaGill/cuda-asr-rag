@@ -61,7 +61,7 @@ from src.metrics import recall_at_k, mrr_at_k, ndcg_at_k
 FRACTIONS = (0., .1, .25, .5, .75, .9, 1.)
 METRICS = ('Recall@5', 'Recall@10', 'Recall@20', 'Recall@100', 'MRR@10', 'NDCG@10')
 STRATEGIES = ('old_only', 'new_only', 'naive_mix', 'calibrated_mix', 'tailz_mix',
-              'rrf_dual', 'mapped_query', 'dual_full')
+              'rrf_dual', 'dual_full')
 PREFIX = 'Represent this sentence for searching relevant passages: '
 SEEDS = (11, 29, 47)
 ANALYSIS = REPO/'results/rag/analysis'
@@ -69,7 +69,7 @@ FROZEN_TUNING = REPO/'results/rag/migration/practice_final/tuning.json'
 DEV_TRANSCRIPTS = REPO/'results/rag/transcripts/dev_asr-all.jsonl'
 
 
-# Exact CPU retrieval and mapping primitives. No model or service calls.
+# Exact CPU retrieval primitives. No model or service calls.
 
 def migration_mask(a, f, seed, order='random', lengths=None, clusters=None):
     """Nested migrations; cluster mode uses the nearest whole-cluster prefix.
@@ -112,17 +112,15 @@ def corpus_clusters(a):
 class StrategySearch:
     """Shared serving configuration for harness rankings and answer candidates.
 
-    Construction (partitioning/map fitting) is excluded from search latency.
-    mapped_query_all is a harness-only upper bound, never a serving option.
+    Construction (partitioning) is excluded from search latency.
     """
-    def __init__(self, a, b, strategy, f, seed, tuning, w_all=None, fit_all=0.,
+    def __init__(self, a, b, strategy, f, seed, tuning,
                  order='random', lengths=None, clusters=None):
-        if strategy not in (*STRATEGIES, 'mapped_query_all'):
+        if strategy not in STRATEGIES:
             raise ValueError(f'Unknown strategy: {strategy}')
         if not np.isfinite(f) or not 0 <= f <= 1:
             raise ValueError('f must be finite and between zero and one')
         self.a, self.b, self.strategy, self.tuning = a, b, strategy, tuning
-        self.weight, self.fit_seconds = None, 0.
         self.memory_bytes = a.nbytes if strategy == 'old_only' else b.nbytes
         if strategy == 'dual_full':
             self.memory_bytes = a.nbytes + b.nbytes
@@ -130,26 +128,14 @@ class StrategySearch:
             mask = migration_mask(a, f, seed, order, lengths, clusters)
             self.partition = Partition(a, b, mask)
             self.memory_bytes = self.partition.memory_bytes
-            if strategy == 'mapped_query' and mask.any():
-                start = time.perf_counter()
-                self.weight = fit_map(a[mask], b[mask], tuning['map_method'], tuning['ridge_lambda'])
-                self.fit_seconds = time.perf_counter() - start
-            elif strategy == 'mapped_query_all':
-                if w_all is None:
-                    raise ValueError('mapped_query_all requires a pre-fitted upper-bound map')
-                self.weight, self.fit_seconds = w_all, fit_all
 
     @property
     def encoders(self):
-        if self.strategy in ('old_only', 'mapped_query', 'mapped_query_all'):
+        if self.strategy == 'old_only':
             return ('enc_a',)
         if self.strategy == 'new_only':
             return ('enc_b',)
         return ('enc_a', 'enc_b')
-
-    @property
-    def map_bytes(self):
-        return self.weight.nbytes if self.weight is not None else 0
 
     def search(self, qa=None, qb=None):
         if self.strategy == 'old_only':
@@ -162,12 +148,8 @@ class StrategySearch:
             ids = np.arange(len(self.a))
             return merge(ids, self.a @ normalise(qa), ids, self.b @ normalise(qb),
                          len(self.a), 'rrf', k, n, frac)
-        if self.strategy in ('mapped_query', 'mapped_query_all'):
-            qb = normalise(qa @ self.weight) if self.weight is not None else qa
-            rule = self.tuning['mapped_merge']
-        else:
-            rule = {'naive_mix': 'raw', 'calibrated_mix': 'zscore', 'tailz_mix': 'tailz',
-                    'rrf_dual': 'rrf'}[self.strategy]
+        rule = {'naive_mix': 'raw', 'calibrated_mix': 'zscore', 'tailz_mix': 'tailz',
+                'rrf_dual': 'rrf'}[self.strategy]
         return self.partition.search(qa, qb, rule, k, n, frac)
 
 
@@ -185,24 +167,6 @@ def top(scores, count=100):
     threshold = np.partition(scores, len(scores) - count)[len(scores) - count]
     candidates = np.flatnonzero(scores >= threshold)
     return candidates[np.argsort(-scores[candidates], kind='stable')[:count]]
-
-
-def fit_map(a, b, method='procrustes', ridge=.01):
-    """Row-vector convention: q_b = q_a @ W. Float64 solve for stability."""
-    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
-    if not len(a):
-        raise ValueError('Cannot fit a map without migrated pairs')
-    cross = a.T @ b
-    if method == 'procrustes':
-        u, _, vt = np.linalg.svd(cross, full_matrices=False)
-        w = u @ vt
-    elif method == 'ridge':
-        if ridge <= 0:
-            raise ValueError('ridge must be positive')
-        w = np.linalg.solve(a.T @ a + ridge * np.eye(a.shape[1]), cross)
-    else:
-        raise ValueError(method)
-    return np.asarray(w, dtype=np.float32)
 
 
 class Partition:
@@ -390,7 +354,7 @@ def measure(enc_a, enc_b, query, texts, b_vectors, smoke=False, include_mps=True
     enc_b.base.model.to('cpu')
     result['corpus_reembedding'] = throughput
     result['document_sample'] = 'First rows in verified corpus embedding ID order; documents have no query prefix.'
-    result['projection_note'] = 'Linear projection from sample; excludes loading, I/O and W fitting.'
+    result['projection_note'] = 'Linear projection from sample; excludes loading and I/O.'
     return result
 
 
@@ -408,13 +372,11 @@ def tune(a, b, qa, qb, qids, ids, qrels, seeds):
         mask[np.random.default_rng(seed).permutation(len(a))[:len(a)//2]] = True
         partitions.append((Partition(a, b, mask), mask))
 
-    def score(rule, k=60, n=100, mapping=None, frac=.02):
+    def score(rule, k=60, n=100, frac=.02):
         vals = []
         for partition, mask in partitions:
-            w = fit_map(a[mask], b[mask], *mapping) if mapping else None
             for i, qid in enumerate(qids):
-                query_b = normalise(qa[i] @ w) if w is not None else qb[i]
-                ranking = partition.search(qa[i], query_b, rule, k, n, frac)
+                ranking = partition.search(qa[i], qb[i], rule, k, n, frac)
                 vals.append(metrics(ranking, ids, qrels[qid])['NDCG@10'])
         return float(np.mean(vals))
 
@@ -427,12 +389,7 @@ def tune(a, b, qa, qb, qids, ids, qrels, seeds):
     n = choose('calibration_top_n', [100, 500, 1000], lambda n: score('zscore', n=n))
     frac = choose('tail_frac', [.005, .01, .02, .05, .1], lambda f: score('tailz', frac=f))
     k = choose('rrf_k', [10, 60, 100], lambda k: score('rrf', k=k))
-    mapping = choose('mapping', [('procrustes', .01), ('ridge', .001), ('ridge', .01), ('ridge', .1)],
-                     lambda m: score('raw', mapping=m))
-    rule = choose('mapped_merge', ['raw', 'zscore', 'tailz', 'rrf'],
-                  lambda r: score(r, k=k, n=n, mapping=mapping, frac=frac))
-    return {'calibration_top_n': n, 'tail_frac': frac, 'rrf_k': k, 'map_method': mapping[0],
-            'ridge_lambda': mapping[1], 'mapped_merge': rule, 'trials': trials,
+    return {'calibration_top_n': n, 'tail_frac': frac, 'rrf_k': k, 'trials': trials,
             'objective': 'mean practice NDCG@10 at f=0.5 over three migration seeds',
             'practice_query_ids': qids}
 
@@ -455,8 +412,6 @@ def aggregate(rows, qids):
         group['search_latency'] = {'median_ms': float(np.median(latencies)),
                                    'p95_ms': float(np.percentile(latencies, 95)), 'runs': len(latencies)}
         group['index_vector_bytes'] = selected[0]['index_vector_bytes']
-        group['map_bytes'] = selected[0]['map_bytes']
-        group['fit_seconds_by_seed'] = {str(r['seed']): r['fit_seconds'] for r in selected}
         groups.append(group)
     return groups
 
@@ -540,12 +495,9 @@ def cmd_run(argv):
                       transcript_sha256=digest(cache_path))
     tuning['label'] = 'SMOKE - not for reporting' if args.smoke else 'Practice-only tuning'
     (args.out/'tuning.json').write_text(json.dumps(tuning, indent=2))
-    rule, k, n = tuning['mapped_merge'], tuning['rrf_k'], tuning['calibration_top_n']
-    start = time.perf_counter()
-    w_all = fit_map(a, b, tuning['map_method'], tuning['ridge_lambda'])
-    fit_all = time.perf_counter()-start
+    k, n = tuning['rrf_k'], tuning['calibration_top_n']
     rows = []
-    def record(strategy, f, seed, search, memory, wbytes=0, fit=0):
+    def record(strategy, f, seed, search, memory):
         search(0)  # warmup, excluded from timing
         for i, qid in enumerate(qids):
             start = time.perf_counter()
@@ -554,19 +506,18 @@ def cmd_run(argv):
             rows.append({'label': 'SMOKE - not for reporting' if args.smoke else args.split,
                          'query_id': qid, 'strategy': strategy, 'f': f, 'seed': seed,
                          **metrics(ranking, ids, qrels[qid]), 'search_ms': elapsed,
-                         'index_vector_bytes': memory, 'map_bytes': wbytes, 'fit_seconds': fit})
+                         'index_vector_bytes': memory})
     for seed in seeds:
         for f in FRACTIONS:
             print(f'Seed {seed}, f={f}', flush=True)
-            strategies = ['old_only', 'naive_mix', 'calibrated_mix', 'tailz_mix', 'rrf_dual',
-                          'mapped_query', 'mapped_query_all', 'dual_full']
+            strategies = ['old_only', 'naive_mix', 'calibrated_mix', 'tailz_mix', 'rrf_dual', 'dual_full']
             if f == 1:
                 strategies.append('new_only')
             for strategy in strategies:
-                serving = StrategySearch(a, b, strategy, f, seed, tuning, w_all, fit_all,
+                serving = StrategySearch(a, b, strategy, f, seed, tuning,
                                          args.order, lengths, clusters)
                 record(strategy, f, seed, lambda i: serving.search(qa[i], qb[i]),
-                       serving.memory_bytes, serving.map_bytes, serving.fit_seconds)
+                       serving.memory_bytes)
     with (args.out/'per_query.csv').open('w') as fp:
         writer = csv.DictWriter(fp, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -601,15 +552,13 @@ Migration order: {args.order}. Length means Unicode character count (stable corp
 Cluster uses k=20, k-means seed 1729, n_init=10 and seeded whole-cluster traversal.
 Whole-cluster prefixes nearest requested f are used; actual fractions are recorded in migration_order.json.
 Encoder runs and throughput repeat counts: aggregate.json. Query vectors cached in memory for retrieval timing.
-Encoding latency must be added separately (both encoders except old_only/mapped_query and new_only).
-mapped_query_all also uses only enc_a. Encoder timings use the first transcript repeatedly at batch size one.
+Encoding latency must be added separately (both encoders except old_only and new_only).
+Encoder timings use the first transcript repeatedly at batch size one.
 Model and source hashes in aggregate.json identify the exact local artefacts even with an uncommitted tree.
-Index bytes count float32 serving vectors only; map bytes separate. Excludes IDs, runtime, model weights,
-temporary arrays, fitting workspace and the experiment driver's simultaneously resident source arrays.
+Index bytes count float32 serving vectors only. Excludes IDs, runtime, model weights,
+temporary arrays and the experiment driver's simultaneously resident source arrays.
 Full rank RRF uses k={k}. Top-N z-score uses N={n}; local ranks include every document.
-Mapping uses q_a @ W, {tuning['map_method']}, ridge lambda={tuning['ridge_lambda']}.
-mapped_query_all uses all corpus pairs as an upper bound, including not-yet-migrated documents.
-Maps use only migrated pairs otherwise. No map is needed at f=0. Dual_full repeats at every f as a constant reference.
+Dual_full repeats at every f as a constant reference.
 Tuning objective and all trials: tuning.json; dev loads frozen choices without tuning on dev.
 Paired CIs resample queries 10,000 times after averaging migration seeds; seed ranges measure migration variability.
 Practice values used for tuning are not held-out quality estimates. Smoke uses five artificial queries and reduced
@@ -795,7 +744,7 @@ def cmd_answers(argv):
                   'no_elm': args.no_elm, 'smoke': tuning['smoke'],
                   'label': 'SMOKE - not for reporting' if tuning['smoke'] else args.split,
                   'tuning_sha256': digest(args.tuning), 'transcripts_sha256': digest(args.transcripts),
-                  'map_fit_seconds': serving.fit_seconds, 'bge_prefix': tuning['bge_prefix'],
+                  'bge_prefix': tuning['bge_prefix'],
                   'threads': args.threads}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('x', encoding='utf-8') as fp:
@@ -944,7 +893,6 @@ Input and analysis-source SHA256 hashes are in metadata.json. No ELM, dotenv or 
     kout = init_task('rrf')
     orderout = init_task('order')
     sensout = init_task('sensitivity')
-    mapout = init_task('mapping')
     print('Fitting k=20 corpus clusters', flush=True)
     clusters = corpus_clusters(a); np.save(orderout/'cluster_labels.npy', clusters)
     lengths = np.array([len(data.record_text(r)) for r in ids])
@@ -997,28 +945,10 @@ Input and analysis-source SHA256 hashes are in metadata.json. No ELM, dotenv or 
     write_csv(orderout/'per_query.csv',orderrows); dump(orderout/'partitions.json',masks)
     dump(orderout/'aggregate.json',aggregate_diagnostics(orderrows,('order','strategy','f'),baseline))
     write_csv(sensout/'per_query.csv',sensrows); dump(sensout/'aggregate.json',aggregate_diagnostics(sensrows,('tail_frac','f'),baseline))
-    print('Mapping diagnostics: disjoint 80/20 corpus train/test, both map families',flush=True)
-    maprows = []; mapsummary = []
-    for seed in SEEDS:
-        perm = np.random.default_rng(seed).permutation(len(a)); train,test = perm[:int(.8*len(a))],perm[int(.8*len(a)):]
-        for method in ('procrustes','ridge'):
-            w = fit_map(a[train],b[train],method,tuning['ridge_lambda'])
-            doccos = np.sum(normalise(a[test] @ w)*b[test],axis=1)
-            qcos = np.sum(normalise(qa @ w)*qb,axis=1)
-            mapped_metrics = [metrics(top(b @ normalise(q @ w)),ids,rel[qid]) for q,qid in zip(qa,qids)]
-            direct_metrics = [metrics(top(sb[i]),ids,rel[qid]) for i,qid in enumerate(qids)]
-            mapsummary.append(dict(seed=seed,method=method,ridge_lambda=tuning['ridge_lambda'],train_n=len(train),test_n=len(test),
-                heldout_corpus_cosine=stats(doccos),query_cosine=stats(qcos),
-                mapped_new_only_ndcg10=float(np.mean([r['NDCG@10'] for r in mapped_metrics])),
-                direct_new_only_ndcg10=float(np.mean([r['NDCG@10'] for r in direct_metrics]))))
-            for idx,c in zip(test,doccos): maprows.append(dict(seed=seed,method=method,kind='heldout_document',id=ids[idx],cosine=float(c)))
-            for q,c in zip(qids,qcos): maprows.append(dict(seed=seed,method=method,kind='dev_query',id=q,cosine=float(c)))
-    write_csv(mapout/'per_pair.csv',maprows); dump(mapout/'summary.json',mapsummary)
     for out, text in [(scoreout, 'Distributions pool query-document pairs; sd is population SD. All top-k sets pool k scores per query. Relevant records use positive qrels only. relevant_ranks.csv records exact within-partition ranks; merged ranks outside the top 100 are explicitly censored, not assigned rank 101. Expected f is a size reference, not a relevance-calibration guarantee.'),
         (kout,'Disjoint full local ranks use identical 1/(k+r) credit on each side. With at least five records per side, merged top 10 contains exactly five per side; k cannot change this interleaving. At f=0.5 there is no unique minority. Endpoints have no minority.'),
         (orderout,'Length is increasing Unicode character count, stable corpus-row ties; all three seeds are identical and do not supply independent order variability. Cluster is ordinary Euclidean k-means on unit enc_a vectors, k=20, n_init=10, seed=1729. Clusters migrate whole in seeded random label order, choosing the prefix nearest requested f (first prefix wins ties). See partitions.json for actual fractions. CIs use 10,000 paired query bootstrap resamples after averaging seeds, versus complete enc_a. They do not measure generalisation over all possible migration orders.'),
-        (sensout,'Sensitivity analysis only: the choice 0.05 was frozen on practice. Dev results do not select a new choice. Random order only. CIs resample queries after seed averaging. Tail head count is max(10, round(tail_frac * partition_size)), capped by available records, matching merge.'),
-        (mapout,'Maps use disjoint 80% random corpus training pairs and 20% held-out corpus pairs for each seed. Corpus and query cosine summaries pool normalised predictions. Ridge lambda=0.01 is fixed for diagnosis, not re-tuned. mapped_new_only is a diagnostic using the new corpus with mapped old queries, not the deployed mixed strategy. Query mismatch and weaker mapped retrieval support a transfer limitation, not proof of a specific semantic cause.')]:
+        (sensout,'Sensitivity analysis only: the choice 0.05 was frozen on practice. Dev results do not select a new choice. Random order only. CIs resample queries after seed averaging. Tail head count is max(10, round(tail_frac * partition_size)), capped by available records, matching merge.')]:
         with (out/'README.md').open('a') as fp: fp.write('\n'+text+'\n')
     print('All diagnostics finished',flush=True)
 

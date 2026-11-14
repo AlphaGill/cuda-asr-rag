@@ -9,9 +9,9 @@ plt.rcParams.update({'font.family': 'serif', 'font.size': 8, 'axes.spines.top': 
                      'axes.spines.right': False, 'axes.linewidth': .6, 'legend.frameon': False})
 # Okabe-Ito colour-blind-safe palette
 C = {'old_only': '#000000', 'tailz_mix': '#0072B2', 'calibrated_mix': '#009E73', 'rrf_dual': '#E69F00',
-     'naive_mix': '#D55E00', 'mapped_query': '#CC79A7', 'dual_full': '#56B4E9'}
+     'naive_mix': '#D55E00', 'dual_full': '#56B4E9'}
 LABEL = {'old_only': 'enc_a only (baseline)', 'tailz_mix': 'tail-z mix (ours)', 'calibrated_mix': 'top-500 z mix',
-         'rrf_dual': 'RRF of partitions', 'naive_mix': 'raw-cosine mix', 'mapped_query': 'mapped query (Procrustes)',
+         'rrf_dual': 'RRF of partitions', 'naive_mix': 'raw-cosine mix',
          'dual_full': 'two full indexes + RRF (2x memory)'}
 r = json.load(open('results/rag/migration/dev_final/aggregate.json'))
 def series(strategy, metric):
@@ -21,7 +21,7 @@ new = next(x for x in r['groups'] if x['strategy'] == 'new_only')
 fig, axes = plt.subplots(1, 2, figsize=(5.5, 1.85), gridspec_kw={'width_ratios': [1, 1.15]})
 metric = 'NDCG@10'
 base = series('old_only', metric)[1][0]
-for ax, strategies, zoom in [(axes[0], ['naive_mix', 'rrf_dual', 'mapped_query', 'calibrated_mix', 'old_only', 'tailz_mix'], False),
+for ax, strategies, zoom in [(axes[0], ['naive_mix', 'rrf_dual', 'calibrated_mix', 'old_only', 'tailz_mix'], False),
                              (axes[1], ['rrf_dual', 'calibrated_mix', 'old_only', 'tailz_mix'], True)]:
     for s_ in strategies:
         f, y, g = series(s_, metric)
@@ -40,8 +40,8 @@ axes[0].set_ylabel('dev NDCG@10'); axes[0].set_title('all strategies', fontsize=
 axes[1].set_title('zoom near the baseline', fontsize=8); axes[1].set_ylim(.30, .45)
 h0, l0 = axes[0].get_legend_handles_labels(); h1, l1 = axes[1].get_legend_handles_labels()
 extra = [(h, l) for h, l in zip(h1, l1) if l not in l0]
-fig.legend(h0 + [h for h, _ in extra], l0 + [l for _, l in extra], loc='upper center', ncol=3,
-           bbox_to_anchor=(.5, 1.17), fontsize=6.5)
+fig.legend(h0 + [h for h, _ in extra], l0 + [l for _, l in extra], loc='upper center', ncol=4,
+           bbox_to_anchor=(.5, 1.12), fontsize=6.5)
 fig.tight_layout()
 fig.savefig(OUT / 'migration_dev.pdf', bbox_inches='tight')
 print('wrote', OUT / 'migration_dev.pdf')

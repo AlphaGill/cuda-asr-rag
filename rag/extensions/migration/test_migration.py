@@ -14,7 +14,7 @@ import numpy as np
 
 from rag.extensions.migration.migration import (
     STRATEGIES, Partition, StrategySearch, bootstrap_difference, build_candidate, capture_usage,
-    fit_map, merge, migration_mask, normalise, retrieve_ids, top,
+    merge, migration_mask, normalise, retrieve_ids, top,
 )
 from src.context_builder import SimpleContextBuilder
 
@@ -36,25 +36,10 @@ class MigrationTests(unittest.TestCase):
             p = Partition(self.a, self.b, np.full(120, f))
             np.testing.assert_array_equal(p.search(self.qa, self.qb, 'rrf'), top(vectors @ query))
 
-    def test_orthogonal(self):
-        w = fit_map(self.a, self.b)
-        np.testing.assert_allclose(w.T @ w, np.eye(12), atol=1e-6)
-
-    def test_procrustes_recovers_known_rotation(self):
-        rotation, _ = np.linalg.qr(np.random.default_rng(9).normal(size=(12, 12)))
-        target = self.a @ rotation
-        w = fit_map(self.a, target)
-        np.testing.assert_allclose(self.a @ w, target, atol=1e-6)
-
     def test_calibration_preserves_single_index_ranking(self):
         for f, vectors, query in [(False, self.a, self.qa), (True, self.b, self.qb)]:
             p = Partition(self.a, self.b, np.full(120, f))
             np.testing.assert_array_equal(p.search(self.qa, self.qb, 'zscore'), top(vectors @ query))
-
-    def test_ridge_matches_direct_solution(self):
-        w = fit_map(self.a, self.b, 'ridge', .1)
-        np.testing.assert_allclose((self.a.T @ self.a + .1*np.eye(12)) @ w,
-                                   self.a.T @ self.b, atol=1e-6)
 
     def test_overlapping_rrf_sums(self):
         ids = np.arange(3)
@@ -153,8 +138,7 @@ class StrategyAnswersTests(unittest.TestCase):
         self.b = normalise(rng.normal(size=(120, 12)))
         self.qa, self.qb = self.a[7], self.b[7]
         self.ids = [f'doc-{i}' for i in range(120)]
-        self.tuning = dict(map_method='ridge', ridge_lambda=.01,
-                           mapped_merge='zscore', rrf_k=60, calibration_top_n=100)
+        self.tuning = dict(rrf_k=60, calibration_top_n=100)
 
     def test_matches_original_harness_rankings(self):
         # Independent reference preserves the harness formula before factoring.
@@ -163,7 +147,6 @@ class StrategyAnswersTests(unittest.TestCase):
                 mask = np.zeros(len(self.a), dtype=bool)
                 mask[np.random.default_rng(seed).permutation(len(self.a))[:round(f*len(self.a))]] = True
                 partition = Partition(self.a, self.b, mask)
-                w = fit_map(self.a[mask], self.b[mask], 'ridge', .01) if mask.any() else None
                 all_ids = np.arange(len(self.a))
                 expected = {
                     'old_only': top(self.a @ normalise(self.qa)),
@@ -172,8 +155,6 @@ class StrategyAnswersTests(unittest.TestCase):
                     'calibrated_mix': partition.search(self.qa, self.qb, 'zscore', 60, 100),
                     'tailz_mix': partition.search(self.qa, self.qb, 'tailz', 60, 100, .02),
                     'rrf_dual': partition.search(self.qa, self.qb, 'rrf', 60, 100),
-                    'mapped_query': partition.search(self.qa,
-                        normalise(self.qa @ w) if w is not None else self.qa, 'zscore', 60, 100),
                     'dual_full': merge(all_ids, self.a @ normalise(self.qa), all_ids,
                         self.b @ normalise(self.qb), len(self.a), 'rrf', 60, 100),
                 }
