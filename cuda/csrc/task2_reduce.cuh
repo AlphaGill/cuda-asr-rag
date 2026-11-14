@@ -63,10 +63,9 @@ __device__ __forceinline__ float block_reduce_max(float v) {
   v = warp_reduce_max(v);
   if (lane == 0) partial[warp] = v;
   __syncthreads();
-  // Missing warps contribute -INFINITY (the identity of max), not 0.
   v = (lane < num_warps) ? partial[lane] : -INFINITY;
   v = warp_reduce_max(v);
-  __syncthreads();  // partial[] may be reused by a following call
+  __syncthreads();
   // ============================================================
   return v;
 }
@@ -88,7 +87,7 @@ __device__ __forceinline__ MaxSum maxsum_merge(MaxSum a, MaxSum b) {
   // Merge a and b with the rule in the guide. Merging two empty summaries
   // ({-INFINITY, 0}) must give an empty summary, not NaN.
   r.m = fmaxf(a.m, b.m);
-  if (r.m == -INFINITY) return r;  // both empty: avoid exp(-inf - -inf) = nan
+  if (r.m == -INFINITY) return r;
   r.l = a.l * expf(a.m - r.m) + b.l * expf(b.m - r.m);
   // ============================================================
   return r;

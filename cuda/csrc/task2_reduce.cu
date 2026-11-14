@@ -61,8 +61,6 @@ __global__ void softmax_kernel(const float* x, float* y, int cols) {
   // ======================== BLANK 2.6 =========================
   // Pass 1: set row_max and row_sum (the sum of exp(x - row_max) over the row),
   // reading x only once, with MaxSum.
-  // Each thread summarises its own columns in one read, then the block merges
-  // the summaries: block max first, then each thread rescales its sum to it.
   MaxSum t = {-INFINITY, 0.0f};
   for (int c = threadIdx.x; c < cols; c += blockDim.x) t = maxsum_merge(t, MaxSum{xr[c], 1.0f});
   row_max = block_reduce_max(t.m);

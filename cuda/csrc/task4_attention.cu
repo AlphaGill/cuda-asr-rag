@@ -27,7 +27,7 @@
 #include "asr_kernels.h"
 #include "task2_reduce.cuh"  // warp_reduce_max, warp_reduce_sum from task 2
 
-constexpr int ATTN_WARPS = 16;         // queries per block (was 4; 16 measured fastest, "Try this" 4.1)
+constexpr int ATTN_WARPS = 16;         // queries per block; try 2, 8 or 16
 constexpr int KV_TILE = WARP_SIZE;     // keys per tile: one per lane
 constexpr int MAX_HEAD_DIM = 128;      // head_dim must be a multiple of 32, at most this
 constexpr int MAX_DIMS_PER_LANE = MAX_HEAD_DIM / WARP_SIZE;
@@ -90,7 +90,7 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
     // k_pitch floats) and v_tile (rows of head_dim floats), with 0 for keys past
     // seq_k. All threads of the block take part.
     for (int idx = threadIdx.x; idx < KV_TILE * head_dim; idx += blockDim.x) {
-      const int r = idx / head_dim;  // key within the tile
+      const int r = idx / head_dim;
       const int d = idx - r * head_dim;
       const int j = j0 + r;
       float kval = 0.0f, vval = 0.0f;
@@ -101,7 +101,7 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
       k_tile[r * k_pitch + d] = kval;
       v_tile[r * head_dim + d] = vval;
     }
-    __syncthreads();  // the tile (and qv on the first pass) is complete
+    __syncthreads();
     // ============================================================
 
     float s = -INFINITY;  // this lane's score for key j0 + lane
@@ -120,9 +120,9 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
     // ======================== BLANK 4.4 =========================
     // Update m, l and acc with this tile (guide, section 3) and set p.
     const float m_new = fmaxf(m, warp_reduce_max(s));
-    if (m_new != -INFINITY) {  // otherwise nothing visible yet: keep m, l, acc; p stays 0
-      const float corr = expf(m - m_new);  // m == -INFINITY gives 0, which is right
-      p = expf(s - m_new);                 // masked keys (s == -INFINITY) give 0
+    if (m_new != -INFINITY) {
+      const float corr = expf(m - m_new);
+      p = expf(s - m_new);
       l = l * corr + warp_reduce_sum(p);
       for (int i = 0; i < dims; ++i) acc[i] *= corr;
       m = m_new;
@@ -132,7 +132,7 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
     // ======================== BLANK 4.5 =========================
     // Add this tile's values, weighted by p, to acc.
     for (int r = 0; r < KV_TILE; ++r) {
-      const float pr = __shfl_sync(FULL_MASK, p, r);  // probability of key j0 + r
+      const float pr = __shfl_sync(FULL_MASK, p, r);
       const float* vr = v_tile + r * head_dim;
       for (int i = 0; i < dims; ++i) acc[i] += pr * vr[lane + i * WARP_SIZE];
     }

@@ -18,9 +18,6 @@
 
 constexpr int TILE = 16;  // try 8 or 32 (32 x 32 = 1024 threads, the maximum per block)
 
-// The kernel body is a template over the tile size so that launch_linear can pick a
-// tile per shape (see the bottom of this file). Inside it, TILE is the template
-// parameter; linear_tiled_kernel below is the original TILE = 16 kernel.
 template <int TILE>
 __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w,
                                                   const float* bias, float* y, int M, int N,
@@ -48,7 +45,6 @@ __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w
     // w[blockIdx.x * TILE + n][k0 + k]. Use 0 outside w. Threads with consecutive
     // tx must read consecutive addresses of w.
     {
-      // Thread (ty, tx) loads w[n0 + ty][k0 + tx]: consecutive tx -> consecutive k.
       const int n = blockIdx.x * TILE + ty;
       const int k = k0 + tx;
       ws[ty][tx] = (n < N && k < K) ? w[static_cast<size_t>(n) * K + k] : 0.0f;
@@ -60,7 +56,7 @@ __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w
     // Add this K step's contribution to acc.
     #pragma unroll
     for (int kk = 0; kk < TILE; ++kk) acc += xs[ty][kk] * ws[tx][kk];
-    __syncthreads();  // everyone is done with this tile before the next load overwrites it
+    __syncthreads();
     // ============================================================
   }
 
@@ -81,20 +77,12 @@ __global__ void linear_tiled_kernel(const float* x, const float* w, const float*
   linear_tiled_body<TILE>(x, w, bias, y, M, N, K, act);
 }
 
-// Helper kernels for the shape-adaptive launch (same body, other tile sizes).
 template <int T>
 __global__ void linear_tiled_kernel_t(const float* x, const float* w, const float* bias,
                                       float* y, int M, int N, int K, int act) {
   linear_tiled_body<T>(x, w, bias, y, M, N, K, act);
 }
 
-// Shape-adaptive tile (measured on an RTX 2080 Ti, "Try this" 3.1):
-//   M >= 32 (encoder, conv, projector, decoder prompts): TILE 32 reuses each loaded value
-//            32 times instead of 16; 1.16x (q_proj), 1.48x (fc1) and 1.43x (conv2) faster
-//            on the encoder GEMMs, but slower on tiny shapes such as the 37 x 100 test.
-//   M <= 8  (lm_head, M = 1): TILE 8, so 7 of 8 thread rows idle instead of 15 of 16;
-//            the kernel is bound by reading W, and smaller blocks keep more of them in flight.
-//   otherwise: the original TILE 16 kernel.
 ASR_API int launch_linear(const float* x, const float* w, const float* bias, float* y,
                           int M, int N, int K, int act, cudaStream_t stream) {
   if (M >= 32) {
