@@ -1,15 +1,32 @@
 # Representation migration harness
 
-Run from the repository root with `~/mls-rag-env/bin/python`. No ASR, ELM or Slurm calls.
+All code is in two files: `migration.py` (shared retrieval code plus one subcommand per task;
+`migration.py --help` lists them) and `test_migration.py` (unit tests). Run from the repository
+root with the `mls-rag` conda environment (`conda activate mls-rag`). No ASR, ELM or Slurm calls,
+except that `answers` without `--no-elm` calls ELM.
+
+| Subcommand | Purpose | Earlier script name (in historical `results/` READMEs) |
+|---|---|---|
+| `run` | practice tuning or frozen dev evaluation, plus costs | `run_migration.py` (with `core.py`, `costs.py`) |
+| `plot` | quality-versus-f figures from `aggregate.json` | `plot_migration.py` |
+| `answers` | answer candidates for one strategy | `generate_strategy_answers.py` |
+| `summarise-answers` | judged answer means, bootstrap, generation cost | `summarise_answers.py` |
+| `analyse` | offline mechanism diagnostics | `analyse_mechanisms.py` |
+| `validate` | harness parity and uncensored relevant ranks | `validate_mechanisms.py` |
+| `plot-mechanisms` | report figures from the diagnostics | `plot_mechanisms.py` |
+| `demo` | video demo: raw versus tail-z merge for one query | `demo_migration.py` |
+| `fingerprint` | identify the supplied encoders | `fingerprint_encoders.py` |
+
+The subcommands keep the earlier scripts' options and defaults, so their outputs are unchanged.
 The enc_b model is downloaded from Hugging Face on first use into the ignored `rag/models/enc_b/`.
 Retrieval, query encoding and mapping use CPU. Optional MPS applies only to corpus throughput.
 
 ```sh
-~/mls-rag-env/bin/python -m unittest rag.extensions.migration.test_migration -v
-~/mls-rag-env/bin/python rag/extensions/migration/run_migration.py --split practice --smoke --out collab/scratch/002/smoke-new
-~/mls-rag-env/bin/python rag/extensions/migration/run_migration.py --split practice --transcripts <practice.jsonl> --out results/rag/migration/practice-plain
-~/mls-rag-env/bin/python rag/extensions/migration/run_migration.py --split dev --transcripts <dev.jsonl> --tuning results/rag/migration/practice-plain/tuning.json --out results/rag/migration/dev-plain
-~/mls-rag-env/bin/python rag/extensions/migration/plot_migration.py results/rag/migration/dev-plain/aggregate.json
+PYTHONPATH="$PWD/rag:$PWD" python -m unittest rag.extensions.migration.test_migration -v
+python rag/extensions/migration/migration.py run --split practice --smoke --out collab/scratch/002/smoke-new
+python rag/extensions/migration/migration.py run --split practice --transcripts <practice.jsonl> --out results/rag/migration/practice-plain
+python rag/extensions/migration/migration.py run --split dev --transcripts <dev.jsonl> --tuning results/rag/migration/practice-plain/tuning.json --out results/rag/migration/dev-plain
+python rag/extensions/migration/migration.py plot results/rag/migration/dev-plain/aggregate.json
 ```
 
 Use fresh output paths, which are never overwritten. `--bge-prefix` adds the BGE instruction to
@@ -47,14 +64,14 @@ is evidence of retrieval performance. Real practice is for tuning; reserve dev f
 ## Answer candidates from cached transcripts
 
 ```sh
-~/mls-rag-env/bin/python rag/extensions/migration/generate_strategy_answers.py --split dev --transcripts <dev.jsonl> --tuning <practice-run>/tuning.json --strategy rrf_dual --f 0.5 --seed 11 --k 5 --output <fresh-candidates.jsonl> --limit 5 --no-elm
-~/mls-rag-env/bin/python rag/scripts/evaluate_answers.py --split dev --candidates <fresh-candidates.jsonl> --dry-run --allow-subset
-~/mls-rag-env/bin/python -m unittest rag.extensions.migration.test_migration rag.extensions.migration.test_strategy_answers -v
+python rag/extensions/migration/migration.py answers --split dev --transcripts <dev.jsonl> --tuning <practice-run>/tuning.json --strategy rrf_dual --f 0.5 --seed 11 --k 5 --output <fresh-candidates.jsonl> --limit 5 --no-elm
+python rag/scripts/evaluate_answers.py --split dev --candidates <fresh-candidates.jsonl> --dry-run --allow-subset
+PYTHONPATH="$PWD/rag:$PWD" python -m unittest rag.extensions.migration.test_migration -v
 ```
 
 Supported strategies: `old_only`, `new_only`, `naive_mix`, `calibrated_mix`, `rrf_dual`,
 `mapped_query` (migrated pairs only) and `dual_full`. Serving and the retrieval harness both
-use `core.StrategySearch`; partition seeds, rounding, maps, tie breaks and merges are shared.
+use `StrategySearch` in `migration.py`; partition seeds, rounding, maps, tie breaks and merges are shared.
 `new_only` serves the complete new index at every supplied f, as a constant reference;
 the retrieval harness records that reference at f=1 only. k is restricted to 1 through 100,
 matching the harness's ranked-list length. Prefix choice is taken from frozen tuning.
@@ -84,7 +101,7 @@ Dev and all real generation reject smoke tuning. Corpus embedding hashes must ma
 
 ## Migration order and offline mechanism diagnostics
 
-`run_migration.py --order {random,length,cluster}` selects migration order. The default
+`run --order {random,length,cluster}` selects migration order. The default
 retains the original seeded random permutation. `length` uses increasing Unicode character
 count, with corpus-row tie breaks, so seeds repeat the same order. `cluster` fits Euclidean
 k-means on the unit enc_a corpus vectors (k=20, seed 1729, ten initialisations), then traverses
@@ -92,16 +109,17 @@ whole clusters in seed-specific random order. It chooses the whole-cluster prefi
 requested fraction, with earlier prefixes winning ties; `migration_order.json` records the
 actual fractions. Cluster mode requires scikit-learn; the other modes retain existing dependencies.
 
-The handoff 006 CPU-only diagnostic runner uses the same mask and merge functions, frozen
+The CPU-only `analyse` command uses the same mask and merge functions, frozen
 practice tuning, offline local encoders, and single-query encoding/materialised partition
 matvecs matching the original harness:
 
 ```sh
-~/mls-rag-env/bin/python rag/extensions/migration/analyse_mechanisms.py --bge-prefix
-~/mls-rag-env/bin/python rag/extensions/migration/plot_mechanisms.py
+python rag/extensions/migration/migration.py analyse --bge-prefix
+python rag/extensions/migration/migration.py plot-mechanisms
 ```
 
-It refuses existing task output directories. Outputs are under `results/rag/analysis/`, with
+It refuses existing task output directories. Outputs default to `results/rag/analysis/` (`--out`
+chooses another parent; `validate --base` reads it), with
 input/source hashes, query-level metrics and paired query-bootstrap differences. The sensitivity
 sweep is labelled as dev sensitivity, and does not replace the practice-selected tail fraction.
 The mapping diagnostic fits disjoint 80/20 corpus splits and evaluates both corpus and query
