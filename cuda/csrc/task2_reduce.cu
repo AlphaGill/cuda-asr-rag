@@ -44,7 +44,7 @@ __global__ void rmsnorm_kernel(const float* x, const float* weight, float* y, in
   // RMSNorm of this row: y = x / sqrt(mean(x^2) + eps) * weight.
   float sq = 0.0f;
   for (int c = threadIdx.x; c < cols; c += blockDim.x) sq += xr[c] * xr[c];
-  const float rrms = rsqrtf(block_reduce_sum(sq) / cols + eps);
+  const float rrms = 1.0f / sqrt(block_reduce_sum(sq) / cols + eps);
   for (int c = threadIdx.x; c < cols; c += blockDim.x) yr[c] = xr[c] * rrms * weight[c];
   // ============================================================
 }
@@ -62,16 +62,23 @@ __global__ void softmax_kernel(const float* x, float* y, int cols) {
   // Pass 1: set row_max and row_sum (the sum of exp(x - row_max) over the row),
   // reading x only once, with MaxSum.
   MaxSum t = {-INFINITY, 0.0f};
-  for (int c = threadIdx.x; c < cols; c += blockDim.x) t = maxsum_merge(t, MaxSum{xr[c], 1.0f});
+  for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+    MaxSum one = {xr[c], 1.0f};
+    t = maxsum_merge(t, one);
+  }
   row_max = block_reduce_max(t.m);
-  const float scaled = (t.m == -INFINITY) ? 0.0f : t.l * expf(t.m - row_max);
+  float scaled = 0.0f;
+  if (t.m != -INFINITY) scaled = t.l * expf(t.m - row_max);
   row_sum = block_reduce_sum(scaled);
   // ============================================================
 
   // ======================== BLANK 2.7 =========================
   // Pass 2: y = exp(x - row_max) / row_sum.
   const float inv_sum = 1.0f / row_sum;
-  for (int c = threadIdx.x; c < cols; c += blockDim.x) yr[c] = expf(xr[c] - row_max) * inv_sum;
+  for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+    const float e = expf(xr[c] - row_max);
+    yr[c] = e * inv_sum;
+  }
   // ============================================================
 }
 

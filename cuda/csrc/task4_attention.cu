@@ -53,7 +53,8 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
   // ======================== BLANK 4.1 =========================
   // Set kv_h, the K/V head that query head h reads (GQA: groups of consecutive
   // query heads share one K/V head).
-  kv_h = h / (num_heads / num_kv_heads);
+  const int group_size = num_heads / num_kv_heads;
+  kv_h = h / group_size;
   // ============================================================
 
   const size_t q_stride = static_cast<size_t>(num_heads) * head_dim;      // token to token in q, out
@@ -90,13 +91,14 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
     // k_pitch floats) and v_tile (rows of head_dim floats), with 0 for keys past
     // seq_k. All threads of the block take part.
     for (int idx = threadIdx.x; idx < KV_TILE * head_dim; idx += blockDim.x) {
-      const int r = idx / head_dim;
-      const int d = idx - r * head_dim;
-      const int j = j0 + r;
+      const int r = idx / head_dim;            // which key in the tile (0..31)
+      const int d = idx % head_dim;            // which dimension (= idx % head_dim)
+      const int j = j0 + r;                    // the key's position in the sequence
       float kval = 0.0f, vval = 0.0f;
       if (j < seq_k) {
-        kval = k_head[static_cast<size_t>(j) * kv_stride + d];
-        vval = v_head[static_cast<size_t>(j) * kv_stride + d];
+        const size_t index = static_cast<size_t>(j) * kv_stride + d;
+        kval = k_head[index];
+        vval = v_head[index];
       }
       k_tile[r * k_pitch + d] = kval;
       v_tile[r * head_dim + d] = vval;
@@ -144,8 +146,10 @@ __global__ void attention_kernel(const float* q, const float* k, const float* v,
   // ======================== BLANK 4.6 =========================
   // Write acc / l to out for this warp's query.
   if (active) {
-    float* o = out + (static_cast<size_t>(b) * seq_q + qi) * q_stride + h * head_dim;
-    const float inv_l = (l > 0.0f) ? 1.0f / l : 0.0f;
+    const size_t out_row = static_cast<size_t>(b) * seq_q + qi;
+    float* o = out + out_row * q_stride + h * head_dim;
+    float inv_l = 0.0f;
+    if (l > 0.0f) inv_l = 1.0f / l;
     for (int i = 0; i < dims; ++i) o[lane + i * WARP_SIZE] = acc[i] * inv_l;
   }
   // ============================================================

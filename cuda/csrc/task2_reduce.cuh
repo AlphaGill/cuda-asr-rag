@@ -63,7 +63,13 @@ __device__ __forceinline__ float block_reduce_max(float v) {
   v = warp_reduce_max(v);
   if (lane == 0) partial[warp] = v;
   __syncthreads();
-  v = (lane < num_warps) ? partial[lane] : -INFINITY;
+  
+  if (lane < num_warps) {
+    v = partial[lane];
+  } else {
+    v = -INFINITY;
+  }
+  
   v = warp_reduce_max(v);
   __syncthreads();
   // ============================================================

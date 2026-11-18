@@ -36,7 +36,12 @@ __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w
     // Load this thread's element of the x tile into xs. Use 0 outside x.
     {
       const int k = k0 + tx;
-      xs[ty][tx] = (row < M && k < K) ? x[static_cast<size_t>(row) * K + k] : 0.0f;
+      float value = 0.0f;
+      if (row < M && k < K) {
+        const size_t index = static_cast<size_t>(row) * K + k;
+        value = x[index];
+      }
+      xs[ty][tx] = value;
     }
     // ============================================================
 
@@ -47,7 +52,12 @@ __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w
     {
       const int n = blockIdx.x * TILE + ty;
       const int k = k0 + tx;
-      ws[ty][tx] = (n < N && k < K) ? w[static_cast<size_t>(n) * K + k] : 0.0f;
+      float value = 0.0f;
+      if (n < N && k < K) {
+        const size_t index = static_cast<size_t>(n) * K + k;
+        value = w[index];
+      }
+      ws[ty][tx] = value;
     }
     __syncthreads();
     // ============================================================
