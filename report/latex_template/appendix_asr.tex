@@ -2,10 +2,6 @@
 All measurements were made on NVIDIA GeForce RTX 2080 Ti (sm\_75). Kernel times are for single calls, averaged over 20 repeats after three warm-ups. Since the evaluation job ran before kernel tuning, the evaluation results are for the earlier tile-16, four-warp kernels.
 
 MB and GB are decimal units, while KiB, MiB and GiB are powers of two. A float32 is 4 bytes, and we count a multiply-add as two FLOPs. The arithmetic below is worked out from the matrix shapes and the logged measurements, not from new runs. Effective bandwidth uses the useful bytes counted by the test, which is compared against the nominal peak (about 616\,GB/s).
-The evaluation logs are in
-\texttt{results/asr/NVIDIA\_GeForce\_RTX\_2080\_Ti/}\allowbreak
-\texttt{eval-3713458/}, and the experiment logs are in the directory next to it,
-\texttt{trythis-3713610/}.
 
 \subsection{Selected guide questions (one per task)}
 \label{app:selected}
