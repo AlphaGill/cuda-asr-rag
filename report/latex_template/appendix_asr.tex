@@ -90,7 +90,7 @@ figures are shared memory per block. Inputs q/k/v, output and registers are
 still needed. Avoiding the score matrix does not guarantee speed: the earlier
 kernel took 18.876\,ms per encoder attention call; its 396 attention calls
 totalled 572.0\,ms in the profiled run, versus 352.3\,ms for PyTorch. The
-submitted version took 8.431\,ms per encoder call and 280.6\,ms across the
+optimised version took 8.431\,ms per encoder call and 280.6\,ms across the
 396 profiled calls, on another node of the same GPU type (Table~\ref{tab:asr-versions}).
 Fewer key reloads are a plausible explanation (Task~4, Q4), but their effect
 was not isolated.
@@ -227,18 +227,18 @@ Fast exponential: \texttt{\_\_expf} passes all eight cases but makes both listed
 Mixed backend: \texttt{./run.sh --cuda task1,task2,task3 --profile} passes with PyTorch attention. Attention takes 222.5\,ms over 396 calls, the operation intervals add up to 3129.7\,ms, and transcription takes $3027.1\pm5.2$\,ms over three runs (232.9\,ms/token, 8.88\,GiB peak allocated memory, 13 tokens). This job has no profile with all our own kernels, so we cannot give a paired end-to-end speed-up from it.
 The operation intervals come from a separate profiled run and can include idle time between launches, so their sum is not the mean transcription time.
 
-\subsection{Initial and submitted implementations}
+\subsection{Initial and optimised benchmarks}
 \label{app:asr-versions}
-Table~\ref{tab:asr-versions} retains the initial implementation as a reference for our optimisation experiments. The initial kernels use tile 16 and four-warp attention; the submitted kernels use shape-dependent tiles and 16-warp attention. Transcription time falls from $3441.8\pm9.3$ to $2799.5\pm8.5$\,ms, a $1.23\times$ speed-up. These runs used different nodes of the same GPU type, so node and run variation may contribute to the difference. The main-body table instead compares the submitted kernels with PyTorch on the same node.
+Table~\ref{tab:asr-versions} compares the initial kernels with the optimised version benchmarked before the final readability edits. Transcription time fell from $3441.8\pm9.3$ to $2799.5\pm8.5$\,ms, a $1.23\times$ speed-up. The runs used different nodes of the same GPU type, so node and run variation may contribute to the difference. Table~\ref{tab:asr} compares the optimised benchmark with PyTorch on the same node.
 
 \begin{table}[t]
 \centering
 \small
-\caption{One transcription of the 3.5\,s test recording on an RTX 2080 Ti (13 output tokens, mean $\pm$ s.d.\ of 3 runs, without model loading). Operation rows are CUDA-event times (ms) from a separate profiled run; they can include idle time between launches, so they need not add up to the total. Initial kernels: GEMM tile size $= 16$, 4-warp attention; submitted kernels: adaptive GEMM tile size, 16-warp attention (different nodes of the same GPU type; the PyTorch column is from the initial kernels' node; on the submitted kernels' node PyTorch took $1181\pm5$\,ms).}
+\caption{One transcription of the 3.5\,s test recording on an RTX 2080 Ti (13 output tokens, mean $\pm$ s.d.\ of 3 runs, without model loading). Operation rows are CUDA-event times (ms) from a separate profiled run. They can include idle gaps and need not sum to the total. The initial kernels use GEMM tile 16 and four-warp attention. The optimised kernels use adaptive tiles and 16-warp attention. The PyTorch column is from the initial kernels' node. On the optimised kernels' node, PyTorch took $1181\pm5$\,ms.}
 \label{tab:asr-versions}
 \begin{tabular}{lrrr}
 \toprule
- & PyTorch (cuBLAS) & Initial kernels & Submitted kernels \\
+ & PyTorch (cuBLAS) & Initial & Optimised benchmark \\
 \midrule
 Time per transcription (ms) & $1197\pm2$ & $3442\pm9$ & $2800\pm9$ \\
 Time per token (ms) & 92.1 & 264.8 & 215.3 \\
@@ -252,13 +252,16 @@ RMSNorm + LayerNorm + softmax & 110.4 & 10.8 & 11.0 \\
 \end{tabular}
 \end{table}
 
-\subsection{Final kernels}
-In the hand-in kernels, the GEMM tile is chosen by $M$ (32 for $M\ge32$, 8 for $M\le8$, otherwise 16). This uses a templated device function shared by the original \texttt{linear\_tiled\_kernel} and two helper kernels. Attention uses \texttt{ATTN\_WARPS}${}=16$. In job \texttt{final-3713646} (node landonia08), \texttt{make test} passes all 33 cases, memcheck and racecheck on the small GEMM and attention cases report 0 errors and 0 hazards, and \texttt{./run.sh --profile} transcribes exactly in $2799.5\pm8.5$\,ms (215.3\,ms/token, 8.56\,GiB), against $1181.4\pm5.1$\,ms for PyTorch on the same node.
+\subsection{Optimised benchmarks and submission checks}
+\label{app:asr-checks}
+The optimised and submitted kernels both choose the GEMM tile by $M$ (32 for $M\ge32$, 8 for $M\le8$, otherwise 16) and use 16 warps for attention. A templated device function is shared by the original \texttt{linear\_tiled\_kernel} and two helper kernels. In the optimised run, \texttt{./run.sh --profile} produced an exact transcript in $2799.5\pm8.5$\,ms (215.3\,ms/token, 8.56\,GiB), compared with $1181.4\pm5.1$\,ms for PyTorch on the same node.
+
+The submitted files use the same algorithms. We reran \texttt{make test}, the sanitizer checks and the transcription on those exact files. All 33 test cases passed, memcheck and racecheck found 0 errors and 0 hazards on the small GEMM and attention cases, and the test transcript matched exactly.
 
 \begin{center}\small
 \begin{tabular}{lrrr}
 \toprule
-Case (unit-test time, ms) & first (eval) & final & ratio \\
+Case (unit-test time, ms) & Initial & Optimised benchmark & Ratio \\
 \midrule
 encoder q\_proj ($1500\times1280\times1280$) & 2.631 & 2.392 & 1.10 \\
 encoder fc1 + GELU ($1500\times5120\times1280$) & 14.211 & 9.719 & 1.46 \\
@@ -271,4 +274,8 @@ attention, text decoder (GQA 16/4, causal) & 0.136 & 0.029 & 4.69 \\
 \bottomrule
 \end{tabular}
 \end{center}
-The first and final columns were measured on different nodes of the same GPU type. In a same-node recheck (job \texttt{check-3713672}, node damnii07) we ran the final kernel and the fixed TILE 8 version alternately, twice each. \texttt{lm\_head} took 1.573 and 1.803\,ms with the final kernel against 1.529 and 1.531\,ms with TILE 8, and every case passed. So the 2.004\,ms in the final job comes from node and run variation in this memory-bound case, not from the $M\le8$ path failing. The same job also transcribed all 350 practice and 125 dev queries with the PyTorch reference. The transcripts are identical to the ones from our kernels (100\% exact match), and the median ASR latency is 1.55 and 1.68\,s for PyTorch against 4.80 and 5.06\,s for our first kernels. Re-transcribing all 475 queries with the submitted kernels (job \texttt{transcripts\_final-3735678}) gave identical transcripts again, with median ASR latencies of 3.79 and 4.10\,s.
+The initial and optimised benchmarks used different nodes of the same GPU type. In a same-node recheck we alternated the optimised kernel and the fixed tile-8 variant, twice each. \texttt{lm\_head} took 1.573 and 1.803\,ms with the optimised kernel and 1.529 and 1.531\,ms with fixed tile 8. Every case passed. The recheck confirmed that the $M\le8$ path worked and showed run-to-run variation in this memory-bound case.
+
+\begin{samepage}
+We also transcribed all 350 practice and 125 dev queries with the PyTorch reference. Its transcripts matched the initial kernels' output exactly. Median ASR latency on practice and dev was 1.55 and 1.68\,s for PyTorch and 4.80 and 5.06\,s for the initial kernels. The submitted kernels produced the same transcripts for all 475 queries, with median latencies of 3.79 and 4.10\,s.
+\par\end{samepage}

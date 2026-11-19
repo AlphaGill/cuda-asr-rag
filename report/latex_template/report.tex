@@ -54,7 +54,7 @@ All 33 test cases pass for our submitted kernels, and the test recording is tran
 \label{tab:asr}
 \begin{tabular}{lrr}
 \toprule
- & PyTorch (cuBLAS) & Our kernels \\
+ & PyTorch (cuBLAS) & Optimised benchmark \\
 \midrule
 Time per transcription (ms) & $1181\pm5$ & $2800\pm9$ \\
 Time per token (ms) & 90.9 & 215.3 \\
@@ -71,12 +71,12 @@ RMSNorm + LayerNorm + softmax & 106.0 & 11.0 \\
 
 \textbf{The GEMM is the main bottleneck.} Linear layers account for 85\% of the profiled operation time. On the model's large shapes, our CUDA kernel reaches 1.5 to 2.1\,TFLOP/s, compared with 4.6 to 13.0\,TFLOP/s for cuBLAS SGEMM on the same shapes. We initially suspected that cuBLAS is faster because it uses tensor cores, while our kernel uses only the ordinary FP32 cores. However, we found that the Task 3 test forces cuBLAS into pedantic mode, which disables tensor cores. Hence both use the same FP32 cores, so the difference must come from how the kernel is implemented.
 
-In our kernel each thread computes a single output, so every multiply-add needs two shared-memory loads. At $M{=}N{=}K{=}1024$, the naive kernel requests $2^{31}$ input floats, tile 16 requests $2^{27}$ ($16\times$ fewer) and the submitted tile 32 requests $2^{26}$ \textbf{(Task 3, Q1)}. In line with this, on the large shapes our initial tile-16 kernel was 6 to 8$\times$ faster than the naive one, and the submitted kernel is 9 to 10$\times$ faster. Our RoPE and normalisation kernels beat PyTorch's chains of elementwise operations; RoPE moves 15.36\,MB per encoder call at 491\,GB/s, 80\% of the 616\,GB/s peak \textbf{(Task 1, Q1)}.
+In our kernel each thread computes a single output, so every multiply-add needs two shared-memory loads. At $M{=}N{=}K{=}1024$, the naive kernel requests $2^{31}$ input floats, tile 16 requests $2^{27}$ ($16\times$ fewer) and the submitted tile 32 requests $2^{26}$ \textbf{(Task 3, Q1)}. In line with this, on the large shapes our initial tile-16 kernel was 6 to 8$\times$ faster than the naive one, and the optimised kernel was 9 to 10$\times$ faster. Our RoPE and normalisation kernels beat PyTorch's chains of elementwise operations; RoPE moves 15.36\,MB per encoder call at 491\,GB/s, 80\% of the 616\,GB/s peak \textbf{(Task 1, Q1)}.
 
 \textbf{Experiments that changed our design} (each against a baseline on the same node):
 \begin{itemize}
 \setlength\itemsep{0pt}
-\item \emph{GEMM tile size.} Larger tiles help when a matrix has many rows, because each value loaded into shared memory is used in more calculations. Increasing the tile size from 16 to 32 reduced encoder \texttt{fc1} time from 14.23 to 9.61\,ms, a 1.48$\times$ speed-up. However, \texttt{lm\_head} has only one input row ($M{=}1$). With tile 32, only one of the 32 thread rows does useful work, while the kernel still reads the 485\,MB weight matrix. This made it 2.2$\times$ slower than tile 16. Tile 8 was fastest for this case at 1.55\,ms. We therefore choose the tile size according to the number of input rows: 32 for $M\ge32$, 8 for $M\le8$, and 16 otherwise. A later, slower \texttt{lm\_head} reading on another node is examined in Appendix~\ref{app:asr-versions}: a same-node recheck confirmed the submitted kernel uses tile 8, with run-to-run variation of about 15\%.
+\item \emph{GEMM tile size.} Larger tiles help when a matrix has many rows, because each value loaded into shared memory is used in more calculations. Increasing the tile size from 16 to 32 reduced encoder \texttt{fc1} time from 14.23 to 9.61\,ms, a 1.48$\times$ speed-up. However, \texttt{lm\_head} has only one input row ($M{=}1$). With tile 32, only one of the 32 thread rows does useful work, while the kernel still reads the 485\,MB weight matrix. This made it 2.2$\times$ slower than tile 16. Tile 8 was fastest for this case at 1.55\,ms. We therefore choose the tile size according to the number of input rows: 32 for $M\ge32$, 8 for $M\le8$, and 16 otherwise. A later, slower \texttt{lm\_head} reading on another node is examined in Appendix~\ref{app:asr-checks}: a same-node recheck confirmed the tile-8 path worked, with run-to-run variation of about 15\%.
 \item \emph{Padding.} Without the extra column, encoder \texttt{q\_proj} is 2.2$\times$ slower and encoder attention 3.6$\times$ slower (with $d{=}64$, all 32 lanes hit the same shared-memory bank).
 \item \emph{Queries per attention block.} With 1, 2, 4, 8 and 16 warps, encoder attention takes 127.6, 42.5, 16.7, 10.8 and 10.3\,ms. Each key is loaded $\lceil 1500/W\rceil$ times per head, which drops from 1500 to 94 (Task 4, Q4). The gain flattens after 8 warps; we did not investigate why.
 \end{itemize}
@@ -181,22 +181,21 @@ When a retrieval index changes encoder in place, the merge rule decides whether 
 
 \section{Reproducibility}
 \label{app:repro}
-The supplementary code contains only our five CUDA task files and a short README. Our RAG investigation scripts, run logs and per-query caches are not included; the list below records how each result was produced.
+The supplementary archive contains the five CUDA task files and a short README. We produced the results in the following order.
 
-We ran things in this order:
 \begingroup\raggedright
 \begin{enumerate}
 \setlength\itemsep{0pt}
-\item On one RTX 2080 Ti per job: the supplied \texttt{make test}, \texttt{./run.sh --profile} and \texttt{./run.sh --cuda none --profile}, plus \texttt{compute-sanitizer} memcheck and racecheck, for the initial kernels, the Try-this variants, the final kernels and a same-node \texttt{lm\_head} recheck (Appendix~\ref{app:asr-versions}). The job scripts are not included.
-\item \texttt{rag/extensions/transcribe\_split.py} with \texttt{ASR\_CUDA=all} (initial kernels, and again with the submitted kernels) and \texttt{ASR\_CUDA=none} (PyTorch), which writes the transcript caches with per-query ASR time; then \texttt{rag/extensions/compare\_transcripts.py} for transcript agreement and ASR latency.
-\item \texttt{rag/scripts/evaluate\_rag.py} with the cached transcripts, for the supplied baseline.
-\item \texttt{rag/extensions/migration/migration.py run --split practice --bge-prefix} (tuning), then \texttt{--split dev --tuning <practice tuning.json>}.
-\item \texttt{migration.py answers} and the supplied \texttt{evaluate\_answers.py} for the five judged configurations.
-\item \texttt{migration.py analyse} and \texttt{validate}, then \texttt{report/make\_figures.py}.
+\item Tested the initial kernels, the Try-this variants and the optimised kernels, using one RTX 2080 Ti per job. We profiled transcription with our kernels and PyTorch, checked small cases for memory errors and data races, and repeated the language-model output-layer timing on a single node (Appendix~\ref{app:asr-checks}).
+\item Transcribed every practice and dev query with the initial kernels and PyTorch. We saved each transcript and its transcription time, then compared the outputs and latencies. We repeated the comparison with the submitted kernels.
+\item Ran the supplied retrieval baseline on the saved transcripts and scored the ranked results against the course relevance labels.
+\item Chose the BGE query instruction and tuned the merge settings on the practice split. We kept those choices fixed when evaluating the migration strategies on the dev split.
+\item Generated answers for the five configurations in Table~\ref{tab:answers}, using the five highest-ranked records as context for each query. We scored the answers with the supplied ELM judge.
+\item Examined score scales and changes in rank, varied the migration order and the tail fraction, and checked that the random-order retrieval metrics matched the original dev run. We plotted the results from these analyses.
 \end{enumerate}
 \endgroup
 
-The migration seeds are 11, 29 and 47, and the bootstrap seed is 1729. The reported ASR measurements come from the GPU jobs above. We later simplified the code inside the five task files for readability, without changing the algorithms, and re-ran \texttt{make test}, \texttt{run.sh --profile} and the sanitizer checks on exactly the hand-in files (job \texttt{final-3735437}): all tests pass, the sanitizers report no errors and the transcription passes. Re-transcribing all 475 queries with these files gave identical transcripts (Appendix~\ref{app:asr-versions}).
+The migration seeds are 11, 29 and 47, and the bootstrap seed is 1729. The ASR performance tables use the earlier benchmarks. We later simplified the five task files for readability while keeping the same algorithms. The submitted files passed the kernel tests, the profiled transcription check and the memory and race checks. All 475 query transcripts matched the earlier outputs (Appendix~\ref{app:asr-checks}).
 
 \newpage
 
