@@ -126,7 +126,7 @@ class MigrationOrderTests(unittest.TestCase):
         script = Path(__file__).with_name('migration.py')
         listing = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
         self.assertEqual(listing.returncode, 2)
-        for command in ('run', 'answers', 'summarise-answers', 'analyse', 'validate', 'plot',
+        for command in ('run', 'answers', 'summarise-answers', 'analyse', 'validate',
                         'demo', 'fingerprint'):
             self.assertIn(command, listing.stderr)
 

@@ -7,7 +7,7 @@ already present in the output are skipped. ASR model loading is excluded from as
 from pathlib import Path
 import sys
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT)) 
 import argparse
 import json
 import time
@@ -23,18 +23,28 @@ def main():
     args = ap.parse_args()
     data_dir = ROOT / 'data/rag_corpus'
     data = CourseData(data_dir)
+    
+    # Query IDs already in the output, so a re-run resumes instead of starting over
     done = set()
     if args.output.exists():
-        done = {json.loads(l)['query_id'] for l in args.output.open() if l.strip()}
+        for line in args.output.open():
+            if line.strip():
+                done.add(json.loads(line)['query_id'])
     items = [it for it in data.audio_items(args.split) if it['query_id'] not in done]
     if args.query_id:
         items = [it for it in items if it['query_id'] == args.query_id]
     print(f'{len(done)} cached, {len(items)} to transcribe', flush=True)
+    
+    # ASR_CUDA=all uses our kernels, ASR_CUDA=none the PyTorch reference
     asr = ASRAdapter()
+    
+    # Load the model before timing, so asr_ms covers inference only
     t0 = time.perf_counter()
     asr.prepare()
     print(f'ASR load: {time.perf_counter() - t0:.1f} s', flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    
+    # Append mode keeps the rows from earlier runs
     with args.output.open('a', encoding='utf-8') as f:
         for i, item in enumerate(items, 1):
             t = time.perf_counter()

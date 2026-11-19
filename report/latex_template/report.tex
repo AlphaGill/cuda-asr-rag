@@ -35,7 +35,7 @@ The reasoning behind tail-z is that, if records are migrated in random order, ea
 
 \textbf{ASR.} All GPU experiments ran on a single NVIDIA GeForce RTX 2080 Ti (sm\_75, 68 SMs) with CUDA 12.8, one GPU allocated per job through the cluster’s Slurm scheduler. \texttt{run.sh} reports the mean and standard deviation of three transcriptions after one warm-up, excluding model loading. The kernel tests report the mean execution time per call, measured using CUDA events over 20 repetitions after 3 warm-up calls. The naive GEMM uses 5 repetitions after 1 warm-up call. Each ``Try this'' experiment was built from a separate copy of the sources and run in the same job as its baseline, so differences between nodes do not affect the results.
 
-\textbf{RAG data and controls.} The dataset contains 350 practice and 125 dev audio queries, with public binary relevance labels. We transcribed every query once with our initial (tile-16, four-warp) kernels (\texttt{ASR\_CUDA=all}) and cached the transcripts so that every retrieval comparison sees exactly the same questions. The BGE prefix was chosen on the practice split (Section~\ref{sec:migration}). The remaining settings ($N$, RRF $k$ and $\rho$) were chosen by evaluating NDCG@10 at $f{=}0.5$ over three migration seeds, then frozen before dev was evaluated. Each strategy runs at $f\in\{0,.1,.25,.5,.75,.9,1\}$ with three migration seeds, and we report the mean results. We calculated paired 95\% confidence intervals for each method's difference from the baseline by resampling queries with replacement 10,000 times. Results are averaged over the three migration seeds, so these intervals capture variation between queries but not additional variation between seeds. They are pointwise, with no correction for multiple comparisons.
+\textbf{RAG data and controls.} The dataset contains 350 practice and 125 dev audio queries, with public binary relevance labels. We transcribed every query once with our kernels (\texttt{ASR\_CUDA=all}) and cached the transcripts so that every retrieval comparison sees exactly the same questions. The BGE prefix was chosen on the practice split (Section~\ref{sec:migration}). The remaining settings ($N$, RRF $k$ and $\rho$) were chosen by evaluating NDCG@10 at $f{=}0.5$ over three migration seeds, then frozen before dev was evaluated. Each strategy runs at $f\in\{0,.1,.25,.5,.75,.9,1\}$ with three migration seeds, and we report the mean results. We calculated paired 95\% confidence intervals for each method's difference from the baseline by resampling queries with replacement 10,000 times. Results are averaged over the three migration seeds, so these intervals capture variation between queries but not additional variation between seeds. They are pointwise, with no correction for multiple comparisons.
 
 \textbf{Metrics and costs.} Retrieval quality is measured using the course metrics - Recall@$k$, MRR@10 and NDCG@10. Retrieved answers are scored by the ELM model, which awards 0 to 4 for correctness, grounding and completeness against the relevance labels. The ELM judge runs the course default model (\texttt{EuroLLM-22B-Instruct-2512}) at zero temperature, with one repeat and the ASR transcript as the question. On the cost side, we measure search latency, query-encoding latency, and index memory. Retrieval timings come from a single Apple M5 CPU thread. The search task is timed once per query and seed, and covers the float32 matrix product plus the merge (median over $125\times3$); encoding and partitioning are excluded. Encoding is timed over 200 runs of one transcript after five warm-ups.
 
@@ -160,7 +160,7 @@ raw mix, $f{=}0.9$ & 0.97 & 1.01 & 0.77 & .229 & $-.101$ [$-.154$, $-.048$] \\
 
 \textbf{Large retrieval losses reach the answers; small differences do not.} Table~\ref{tab:answers} shows the raw mix doing significantly worse than the baseline at both $f{=}0.5$ and $f{=}0.9$, on each of the three scoring metrics. Tail-z at $f{=}0.5$ and \encb{} only cannot be distinguished from the baseline, matching retrieval, where their NDCG@10 differences (+0.010 and +0.020) are not significant either; \encb{} only even scores slightly lower on the judge ($-0.026$), within noise. Absolute scores are low, possibly because the judge checks answers against the labelled relevant records, which are often not among the five we retrieve (baseline Recall@5 is 0.38). So we use the judge only to check that large retrieval losses reach the answers.
 
-\textbf{ASR in the pipeline.} Our initial kernels and PyTorch give identical transcripts for all 475 queries, so no RAG result depends on our kernel implementation. \textbf{Where does the time go then?} For one dev query in the baseline configuration, the medians are 5.1\,s for ASR on our initial kernels (1.7\,s for PyTorch on the same GPU type), 4.8\,s for ELM generation, 28\,ms for query encoding and 2.2\,ms for search. Five configurations ran concurrently, so this is not a clean benchmark; the isolated benchmark above gives 12.6\,ms and 0.6\,ms for the last two. Re-embedding 1,000 records with \encb{} took 4.32\,s on the M5 GPU (batch 16) and 19.5\,s on one CPU thread (batch 1), excluding loading and I/O. We simulated the migration stages rather than serving while re-embedding.
+\textbf{ASR in the pipeline.} Our submitted kernels and PyTorch give identical transcripts for all 475 queries, so no RAG result depends on our kernel implementation. \textbf{Where does the time go then?} For one dev query in the baseline configuration, the medians are 4.1\,s for ASR on our kernels (1.7\,s for PyTorch on the same GPU type), 4.8\,s for ELM generation, 28\,ms for query encoding and 2.2\,ms for search. Five configurations ran concurrently, so this is not a clean benchmark; the isolated benchmark above gives 12.6\,ms and 0.6\,ms for the last two. Re-embedding 1,000 records with \encb{} took 4.32\,s on the M5 GPU (batch 16) and 19.5\,s on one CPU thread (batch 1), excluding loading and I/O. We simulated the migration stages rather than serving while re-embedding.
 
 \section{Discussion and Conclusion}
 \label{sec:conclusion}
@@ -181,15 +181,14 @@ When a retrieval index changes encoder in place, the merge rule decides whether 
 
 \section{Reproducibility}
 \label{app:repro}
-The supplementary code contains the scripts to reproduce our results and some aggregate evidence, but not the per-query caches, transcripts or answers. The run conditions are recorded in the aggregate metadata, the run READMEs, and the GPU environment and source-hash logs. 
+The supplementary code contains only our five CUDA task files and a short README. Our RAG investigation scripts, run logs and per-query caches are not included; the list below records how each result was produced.
 
 We ran things in this order:
 \begingroup\raggedright
 \begin{enumerate}
 \setlength\itemsep{0pt}
-\item \texttt{cluster/asr\_eval.sbatch}, \texttt{try\_this.sbatch} and \texttt{asr\_final.sbatch} (RTX 2080 Ti, one GPU per job).
-\item \texttt{cluster/transcribe.sbatch} (\texttt{ASR\_CUDA=all}, initial kernels), which writes the transcript caches with per-query ASR time.
-\item \texttt{cluster/check\_and\_torch\_asr.sbatch}: the same-node \texttt{lm\_head} recheck (Appendix~\ref{app:asr-versions}) and the PyTorch transcripts (\texttt{ASR\_CUDA=none}); then \texttt{rag/extensions/compare\_transcripts.py} for transcript agreement and ASR latency.
+\item On one RTX 2080 Ti per job: the supplied \texttt{make test}, \texttt{./run.sh --profile} and \texttt{./run.sh --cuda none --profile}, plus \texttt{compute-sanitizer} memcheck and racecheck, for the initial kernels, the Try-this variants, the final kernels and a same-node \texttt{lm\_head} recheck (Appendix~\ref{app:asr-versions}). The job scripts are not included.
+\item \texttt{rag/extensions/transcribe\_split.py} with \texttt{ASR\_CUDA=all} (initial kernels, and again with the submitted kernels) and \texttt{ASR\_CUDA=none} (PyTorch), which writes the transcript caches with per-query ASR time; then \texttt{rag/extensions/compare\_transcripts.py} for transcript agreement and ASR latency.
 \item \texttt{rag/scripts/evaluate\_rag.py} with the cached transcripts, for the supplied baseline.
 \item \texttt{rag/extensions/migration/migration.py run --split practice --bge-prefix} (tuning), then \texttt{--split dev --tuning <practice tuning.json>}.
 \item \texttt{migration.py answers} and the supplied \texttt{evaluate\_answers.py} for the five judged configurations.
@@ -197,7 +196,7 @@ We ran things in this order:
 \end{enumerate}
 \endgroup
 
-The migration seeds are 11, 29 and 47, and the bootstrap seed is 1729. The kernel sources were frozen before the final GPU job. A comment-only edit to \texttt{task3\_gemm.cu} reached the cluster while that job was running, and we later removed our added comments from all five task files. The hand-in files therefore differ from the source hashes recorded by the GPU jobs, but only in comments; the compiled code is the same.
+The migration seeds are 11, 29 and 47, and the bootstrap seed is 1729. The reported ASR measurements come from the GPU jobs above. We later simplified the code inside the five task files for readability, without changing the algorithms, and re-ran \texttt{make test}, \texttt{run.sh --profile} and the sanitizer checks on exactly the hand-in files (job \texttt{final-3735437}): all tests pass, the sanitizers report no errors and the transcription passes. Re-transcribing all 475 queries with these files gave identical transcripts (Appendix~\ref{app:asr-versions}).
 
 \newpage
 
@@ -208,7 +207,7 @@ The agents assisted with the following tasks throughout the project:
 \begin{enumerate}
     \renewcommand{\labelenumi}{(\roman{enumi})}
     \item Search CUDA documentation and retrieve skeletons for relevant functions
-    \item Validate our code for the CUDA kernel implementation and RAG investigation.
+    \item Assist with implementation and validation of our code for the CUDA kernel implementation and RAG investigation
     \item Validate the project results and runtime by running our code in an isolated environment.
     \item Suggest experiments that changed our CUDA kernel design (Section~\ref{sec:asr}).
     \item Design an experiment to propose likely candidates for the two encoders, and identify them as part of the migration harness investigation.

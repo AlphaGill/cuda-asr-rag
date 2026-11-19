@@ -10,7 +10,6 @@ Commands (``<command> --help`` lists each one's options):
     summarise-answers  judged dev answers: means, paired bootstrap, generation cost
     analyse            offline mechanism diagnostics on dev (CPU only, frozen practice tuning)
     validate           harness parity check and uncensored relevant ranks
-    plot               quality-versus-f figures from a run's aggregate.json (also written by ``run``)
     demo               video demo only: raw cosine merge versus tail-z merge for one query
     fingerprint        identify the supplied encoders by cosine agreement on 40 records
 
@@ -564,51 +563,9 @@ Paired CIs resample queries 10,000 times after averaging migration seeds; seed r
 Practice values used for tuning are not held-out quality estimates. Smoke uses five artificial queries and reduced
 cost budgets; smoke values must never enter the coursework report. Real runs require complete split caches.
 Full migration time is a linear sample projection, not a measured full-corpus migration.
-Elapsed before plots: {result['elapsed_seconds']:.3f} s.
+Elapsed: {result['elapsed_seconds']:.3f} s.
 ''')
-    plot(args.out/'aggregate.json')
     print(f'Finished: {args.out} ({time.perf_counter()-started:.1f} s)', flush=True)
-
-
-# Command: plot (dark, colour-blind-safe figures from aggregate.json).
-
-def plot(path):
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    path = Path(path)
-    result = json.loads(path.read_text())
-    plt.style.use('dark_background')
-    colours = ['#E69F00', '#56B4E9', '#009E73', '#F0E442', '#0072B2', '#D55E00', '#CC79A7', '#FFFFFF']
-    for metric in ('Recall@10', 'NDCG@10'):
-        fig, ax = plt.subplots(figsize=(3.25, 2.65), layout='constrained')
-        strategies = sorted({r['strategy'] for r in result['groups']})
-        for i, strategy in enumerate(strategies):
-            rows = sorted([r for r in result['groups'] if r['strategy'] == strategy], key=lambda r: r['f'])
-            x = [r['f'] for r in rows]
-            y = [r['metrics'][metric]['mean'] for r in rows]
-            low = [r['metrics'][metric]['seed_min'] for r in rows]
-            high = [r['metrics'][metric]['seed_max'] for r in rows]
-            ax.plot(x, y, label=strategy, color=colours[i % len(colours)], lw=1.1, marker='.', ms=3)
-            ax.fill_between(x, low, high, color=colours[i % len(colours)], alpha=.14)
-        ax.set(xlabel='Migrated fraction f', ylabel=metric, xlim=(0, 1))
-        ax.tick_params(labelsize=7)
-        ax.xaxis.label.set_size(8)
-        ax.yaxis.label.set_size(8)
-        ax.grid(alpha=.18)
-        ax.legend(fontsize=5.3, loc='best')
-        if result['smoke']:
-            ax.set_title('SMOKE - not for reporting', fontsize=8)
-        fig.savefig(path.parent / (metric.replace('@', '_at_') + '.pdf'), facecolor=fig.get_facecolor())
-        fig.savefig(path.parent / (metric.replace('@', '_at_') + '.png'), dpi=180, facecolor=fig.get_facecolor())
-        plt.close(fig)
-
-
-def cmd_plot(argv):
-    """Dark, colour-blind-safe quality-versus-f figures from a run's aggregate.json."""
-    ap = argparse.ArgumentParser(prog='migration.py plot', description=cmd_plot.__doc__)
-    ap.add_argument('aggregate', type=Path)
-    plot(ap.parse_args(argv).aggregate)
 
 
 # Command: answers (answer candidates from cached transcripts and frozen settings).
@@ -878,25 +835,21 @@ Input and analysis-source SHA256 hashes are in metadata.json. No ELM, dotenv or 
     np.savez(scoreout/'query_vectors.npz', qa=qa, qb=qb, qids=qids)
     # Match the harness matrix-vector arithmetic exactly, rather than batched GEMM.
     sa = np.stack([a @ normalise(q) for q in qa]); sb = np.stack([b @ normalise(q) for q in qb])
-    distributions = {}; perquery = []
+    distributions = {}
     for label, scores in [('enc_a', sa), ('enc_b', sb)]:
         sets = dict(all_docs=scores.ravel(), relevant=np.concatenate([v[r] for v,r in zip(scores,relevant)]))
         for k in (1,10,100):
             sets[f'top_{k}'] = np.concatenate([v[top(v,k)] for v in scores])
         distributions[label] = {s: stats(v) for s,v in sets.items()}
-        for q, v, r in zip(qids, scores, relevant):
-            perquery.append(dict(encoder=label, query_id=q, **{f'all_{k}': val for k,val in stats(v).items()},
-                                 relevant_mean=float(v[r].mean()), top1=float(v.max())))
-    dump(scoreout/'distributions.json', distributions); write_csv(scoreout/'per_query_scores.csv', perquery)
+    dump(scoreout/'distributions.json', distributions)
     baseline = {q: metrics(top(sa[i]), ids, rel[q]) for i,q in enumerate(qids)}
     rules = dict(old_only=None,new_only=None,naive_mix='raw',calibrated_mix='zscore',tailz_mix='tailz',rrf_dual='rrf')
-    kout = init_task('rrf')
     orderout = init_task('order')
     sensout = init_task('sensitivity')
     print('Fitting k=20 corpus clusters', flush=True)
     clusters = corpus_clusters(a); np.save(orderout/'cluster_labels.npy', clusters)
     lengths = np.array([len(data.record_text(r)) for r in ids])
-    mechanism = []; ranks = []; orderrows = []; sensrows = []; masks = []
+    mechanism = []; orderrows = []; sensrows = []; masks = []
     for order in ('random','length','cluster'):
         for seed in SEEDS:
             for f in FRACTIONS:
@@ -920,19 +873,11 @@ Input and analysis-source SHA256 hashes are in metadata.json. No ELM, dotenv or 
                             mechanism.append(dict(seed=seed,f=f,actual_f=actual,query_id=q,strategy=strategy,
                                 new_top10_share=share,minority_top10_share=(share if actual < .5 else 1-share) if 0<actual<1 else 0.,
                                 expected_minority_share=min(actual,1-actual)))
-                            ranklookup = {int(j): k+1 for k,j in enumerate(ranking)}
-                            # Record exact local rank and censored global rank for every relevant record.
-                            for rid in relevant[i]:
-                                new = bool(mask[rid]); idx = bi if new else ai; vals = sb[i] if new else sa[i]
-                                local_rank = 1 + int(np.sum(vals[idx] > vals[rid])) + int(np.sum((vals[idx] == vals[rid]) & (idx < rid)))
-                                ranks.append(dict(seed=seed,f=f,query_id=q,strategy=strategy,record_id=ids[rid],partition='enc_b' if new else 'enc_a',
-                                    local_rank=local_rank,merged_rank_top100=ranklookup.get(int(rid),''),outside_top100=int(int(rid) not in ranklookup)))
                     if order == 'random':
                         for frac in (.005,.01,.02,.05,.1):
                             ranking = merge(ai,va,bi,vb,len(a),'tailz',tail_frac=frac)
                             sensrows.append(dict(seed=seed,f=f,actual_f=actual,tail_frac=frac,query_id=q,**metrics(ranking,ids,rel[q])))
     write_csv(scoreout/'partition_shares.csv',mechanism)
-    write_csv(scoreout/'relevant_ranks.csv',ranks)
     share_groups = []
     for strategy in ('naive_mix','tailz_mix','rrf_dual'):
         for f in FRACTIONS:
@@ -940,13 +885,10 @@ Input and analysis-source SHA256 hashes are in metadata.json. No ELM, dotenv or 
             share_groups.append(dict(strategy=strategy,f=f,new_top10_share=float(np.mean([r['new_top10_share'] for r in selected])),
                                      minority_top10_share=float(np.mean([r['minority_top10_share'] for r in selected]))))
     dump(scoreout/'partition_summary.json',share_groups)
-    dump(kout/'summary.json',[r for r in share_groups if r['strategy']=='rrf_dual'])
-    write_csv(kout/'per_query.csv',[r for r in mechanism if r['strategy']=='rrf_dual'])
     write_csv(orderout/'per_query.csv',orderrows); dump(orderout/'partitions.json',masks)
     dump(orderout/'aggregate.json',aggregate_diagnostics(orderrows,('order','strategy','f'),baseline))
     write_csv(sensout/'per_query.csv',sensrows); dump(sensout/'aggregate.json',aggregate_diagnostics(sensrows,('tail_frac','f'),baseline))
-    for out, text in [(scoreout, 'Distributions pool query-document pairs; sd is population SD. All top-k sets pool k scores per query. Relevant records use positive qrels only. relevant_ranks.csv records exact within-partition ranks; merged ranks outside the top 100 are explicitly censored, not assigned rank 101. Expected f is a size reference, not a relevance-calibration guarantee.'),
-        (kout,'Disjoint full local ranks use identical 1/(k+r) credit on each side. With at least five records per side, merged top 10 contains exactly five per side; k cannot change this interleaving. At f=0.5 there is no unique minority. Endpoints have no minority.'),
+    for out, text in [(scoreout, 'Distributions pool query-document pairs; sd is population SD. All top-k sets pool k scores per query. Relevant records use positive qrels only. Expected f is a size reference, not a relevance-calibration guarantee. RRF: disjoint full local ranks use identical 1/(k+r) credit on each side. With at least five records per side, merged top 10 contains exactly five per side; k cannot change this interleaving. At f=0.5 there is no unique minority. Endpoints have no minority.'),
         (orderout,'Length is increasing Unicode character count, stable corpus-row ties; all three seeds are identical and do not supply independent order variability. Cluster is ordinary Euclidean k-means on unit enc_a vectors, k=20, n_init=10, seed=1729. Clusters migrate whole in seeded random label order, choosing the prefix nearest requested f (first prefix wins ties). See partitions.json for actual fractions. CIs use 10,000 paired query bootstrap resamples after averaging seeds, versus complete enc_a. They do not measure generalisation over all possible migration orders.'),
         (sensout,'Sensitivity analysis only: the choice 0.05 was frozen on practice. Dev results do not select a new choice. Random order only. CIs resample queries after seed averaging. Tail head count is max(10, round(tail_frac * partition_size)), capped by available records, matching merge.')]:
         with (out/'README.md').open('a') as fp: fp.write('\n'+text+'\n')
@@ -1102,7 +1044,7 @@ def cmd_fingerprint(argv):
 
 
 COMMANDS = {'run': cmd_run, 'answers': cmd_answers, 'summarise-answers': cmd_summarise_answers,
-            'analyse': cmd_analyse, 'validate': cmd_validate, 'plot': cmd_plot,
+            'analyse': cmd_analyse, 'validate': cmd_validate,
             'demo': cmd_demo, 'fingerprint': cmd_fingerprint}
 
 

@@ -2,14 +2,13 @@
 
 All code is in two files: `migration.py` (shared retrieval code plus one subcommand per task;
 `migration.py --help` lists them) and `test_migration.py` (unit tests). Run from the repository
-root with a Python environment that has the RAG requirements plus matplotlib and scikit-learn
+root with a Python environment that has the RAG requirements plus scikit-learn
 (the top-level README sets one up). No ASR, ELM or Slurm calls,
 except that `answers` without `--no-elm` calls ELM.
 
 | Subcommand | Purpose |
 |---|---|
-| `run` | practice tuning or frozen dev evaluation, plus costs (also writes quick-look `plot` figures) |
-| `plot` | quick-look quality-versus-f figures from `aggregate.json` (not the report figures) |
+| `run` | practice tuning or frozen dev evaluation, plus costs |
 | `answers` | answer candidates for one strategy |
 | `summarise-answers` | judged answer means, bootstrap, generation cost |
 | `analyse` | offline mechanism diagnostics |
@@ -41,7 +40,6 @@ PYTHONPATH="$PWD/rag:$PWD" python -m unittest rag.extensions.migration.test_migr
 python rag/extensions/migration/migration.py run --split practice --smoke --out scratch/smoke/run
 python rag/extensions/migration/migration.py run --split practice --transcripts <practice.jsonl> --out results/rag/migration/practice-plain
 python rag/extensions/migration/migration.py run --split dev --transcripts <dev.jsonl> --tuning results/rag/migration/practice-plain/tuning.json --out results/rag/migration/dev-plain
-python rag/extensions/migration/migration.py plot results/rag/migration/dev-plain/aggregate.json
 ```
 
 Use fresh output paths, which are never overwritten. `--bge-prefix` adds the BGE instruction to
@@ -71,9 +69,7 @@ and MPS if available. Throughput uses one timed pass per configuration after war
 are explicitly labelled linear projections, excluding loading and I/O. Costs depend on text
 length and cache state; use repeated independent real runs for stable system-cost conclusions.
 
-Quick-look `plot` figures use a dark theme, show seed ranges and use a colour-blind-safe palette at
-3.25 inch width; they are not used in the report. No smoke metric
-is evidence of retrieval performance. Real practice is for tuning; reserve dev for final quality claims.
+No smoke metric is evidence of retrieval performance. Real practice is for tuning; reserve dev for final quality claims.
 
 ## Answer candidates from cached transcripts
 
