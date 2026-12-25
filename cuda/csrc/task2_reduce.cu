@@ -1,5 +1,5 @@
 // Task 2, part B: row-wise kernels built on the helpers in task2_reduce.cuh.
-// Read docs/task2-reduce.md first.
+//
 //
 // All three kernels work on a [rows, cols] matrix and use one block per row.
 // The threads of a block walk along the row with a block-stride loop:
@@ -40,13 +40,11 @@ __global__ void rmsnorm_kernel(const float* x, const float* weight, float* y, in
   const float* xr = x + static_cast<size_t>(blockIdx.x) * cols;
   float* yr = y + static_cast<size_t>(blockIdx.x) * cols;
 
-  // ======================== BLANK 2.5 =========================
   // RMSNorm of this row: y = x / sqrt(mean(x^2) + eps) * weight.
   float sq = 0.0f;
   for (int c = threadIdx.x; c < cols; c += blockDim.x) sq += xr[c] * xr[c];
-  const float rrms = 1.0f / sqrt(block_reduce_sum(sq) / cols + eps);
+  const float rrms = rsqrtf(block_reduce_sum(sq) / cols + eps);
   for (int c = threadIdx.x; c < cols; c += blockDim.x) yr[c] = xr[c] * rrms * weight[c];
-  // ============================================================
 }
 
 // Softmax over each row: y = exp(x - max) / sum(exp(x - max)).
@@ -58,28 +56,17 @@ __global__ void softmax_kernel(const float* x, float* y, int cols) {
 
   float row_max = 0.0f;  // max of the whole row
   float row_sum = 1.0f;  // sum of exp(x - row_max) over the whole row
-  // ======================== BLANK 2.6 =========================
   // Pass 1: set row_max and row_sum (the sum of exp(x - row_max) over the row),
   // reading x only once, with MaxSum.
   MaxSum t = {-INFINITY, 0.0f};
-  for (int c = threadIdx.x; c < cols; c += blockDim.x) {
-    MaxSum one = {xr[c], 1.0f};
-    t = maxsum_merge(t, one);
-  }
+  for (int c = threadIdx.x; c < cols; c += blockDim.x) t = maxsum_merge(t, MaxSum{xr[c], 1.0f});
   row_max = block_reduce_max(t.m);
-  float scaled = 0.0f;
-  if (t.m != -INFINITY) scaled = t.l * expf(t.m - row_max);
+  const float scaled = (t.m == -INFINITY) ? 0.0f : t.l * expf(t.m - row_max);
   row_sum = block_reduce_sum(scaled);
-  // ============================================================
 
-  // ======================== BLANK 2.7 =========================
   // Pass 2: y = exp(x - row_max) / row_sum.
   const float inv_sum = 1.0f / row_sum;
-  for (int c = threadIdx.x; c < cols; c += blockDim.x) {
-    const float e = expf(xr[c] - row_max);
-    yr[c] = e * inv_sum;
-  }
-  // ============================================================
+  for (int c = threadIdx.x; c < cols; c += blockDim.x) yr[c] = expf(xr[c] - row_max) * inv_sum;
 }
 
 ASR_API int launch_rmsnorm(const float* x, const float* weight, float* y, int rows,

@@ -1,4 +1,4 @@
-// Task 3: the linear layer as a tiled GEMM. Read docs/task3-gemm.md first.
+// Task 3: the linear layer as a tiled GEMM.
 //
 //     y[M, N] = act( x[M, K] * w[N, K]^T + bias[N] )
 //
@@ -32,45 +32,28 @@ __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w
 
   float acc = 0.0f;
   for (int k0 = 0; k0 < K; k0 += TILE) {
-    // ======================== BLANK 3.1 =========================
     // Load this thread's element of the x tile into xs. Use 0 outside x.
     {
       const int k = k0 + tx;
-      float value = 0.0f;
-      if (row < M && k < K) {
-        const size_t index = static_cast<size_t>(row) * K + k;
-        value = x[index];
-      }
-      xs[ty][tx] = value;
+      xs[ty][tx] = (row < M && k < K) ? x[static_cast<size_t>(row) * K + k] : 0.0f;
     }
-    // ============================================================
 
-    // ======================== BLANK 3.2 =========================
     // Load this thread's element of the w tile, so that ws[n][k] holds
     // w[blockIdx.x * TILE + n][k0 + k]. Use 0 outside w. Threads with consecutive
     // tx must read consecutive addresses of w.
     {
       const int n = blockIdx.x * TILE + ty;
       const int k = k0 + tx;
-      float value = 0.0f;
-      if (n < N && k < K) {
-        const size_t index = static_cast<size_t>(n) * K + k;
-        value = w[index];
-      }
-      ws[ty][tx] = value;
+      ws[ty][tx] = (n < N && k < K) ? w[static_cast<size_t>(n) * K + k] : 0.0f;
     }
     __syncthreads();
-    // ============================================================
 
-    // ======================== BLANK 3.3 =========================
     // Add this K step's contribution to acc.
     #pragma unroll
     for (int kk = 0; kk < TILE; ++kk) acc += xs[ty][kk] * ws[tx][kk];
     __syncthreads();
-    // ============================================================
   }
 
-  // ======================== BLANK 3.4 =========================
   // Epilogue: for outputs inside y, add bias[col] (bias may be nullptr), apply
   // gelu() when act == ACT_GELU, and store.
   if (row < M && col < N) {
@@ -79,7 +62,6 @@ __device__ __forceinline__ void linear_tiled_body(const float* x, const float* w
     if (act == ACT_GELU) out = gelu(out);
     y[static_cast<size_t>(row) * N + col] = out;
   }
-  // ============================================================
 }
 
 __global__ void linear_tiled_kernel(const float* x, const float* w, const float* bias,

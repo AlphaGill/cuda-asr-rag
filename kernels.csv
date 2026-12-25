@@ -1,0 +1,7 @@
+operation,tile,milliseconds,gflops
+"lm_head, last token (1x59264x2048)",16,2.035,119
+encoder fc1 + GELU (1500x5120x1280),16,14.233,1381
+"lm_head, last token (1x59264x2048)",8,1.548,157
+encoder fc1 + GELU (1500x5120x1280),8,24.874,790
+"lm_head, last token (1x59264x2048)",32,4.426,55
+encoder fc1 + GELU (1500x5120x1280),32,9.608,2046

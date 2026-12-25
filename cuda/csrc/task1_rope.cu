@@ -1,4 +1,4 @@
-// Task 1: rotary position embedding (RoPE). Read docs/task1-rope.md first.
+// Task 1: rotary position embedding (RoPE).
 //
 // Before attention, every query and key vector is rotated by an angle that depends
 // on the token's position, so attention can tell tokens apart by where they are.
@@ -31,16 +31,13 @@ __global__ void rope_kernel(float* q, float* k, const float* inv_freq, int seq_l
   const int k_pairs = k_rows * half;
 
   int idx = 0;  // this thread's pair number, counting q's pairs first, then k's
-  // ======================== BLANK 1.1 =========================
   // Set idx to this thread's global index. Threads without a pair
   // (q_pairs + k_pairs in total) do nothing.
   idx = blockIdx.x * blockDim.x + threadIdx.x;
   if (idx >= q_pairs + k_pairs) return;
-  // ============================================================
 
   float* x = q;               // the tensor this thread works on
   int num_heads = num_q_heads;
-  // ======================== BLANK 1.2 =========================
   // Threads past q's pairs work on k: make x, num_heads and idx describe the
   // tensor this thread works on, with idx counting from 0 inside it.
   if (idx >= q_pairs) {
@@ -48,29 +45,23 @@ __global__ void rope_kernel(float* q, float* k, const float* inv_freq, int seq_l
     num_heads = num_k_heads;
     idx -= q_pairs;
   }
-  // ============================================================
 
   int row = 0;  // which row (one head of one token) of x
   int i = 0;    // which pair inside that row, 0 .. half-1
   int pos = 0;  // position of the token this row belongs to
-  // ======================== BLANK 1.3 =========================
   // Set row, i (the pair inside the row) and pos (the token position of the row).
   row = idx / half;
-  i = idx % half;
+  i = idx - row * half;
   pos = (row / num_heads) % seq_len;
-  // ============================================================
 
   float* v = x + static_cast<size_t>(row) * head_dim;  // start of this row
-  // ======================== BLANK 1.4 =========================
   // Rotate the pair (v[i], v[i + half]) in place.
-  const float angle = static_cast<float>(pos) * inv_freq[i];
-  const float s = sinf(angle);
-  const float c = cosf(angle);
+  float s, c;
+  sincosf(static_cast<float>(pos) * inv_freq[i], &s, &c);
   const float a = v[i];
   const float b = v[i + half];
   v[i] = a * c - b * s;
   v[i + half] = b * c + a * s;
-  // ============================================================
 }
 
 ASR_API int launch_rope(float* q, float* k, const float* inv_freq, int batch, int seq_len,
